@@ -6,22 +6,24 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rand::Rng;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionOutcome {
     Bypassed,
     Verified,
     Aborted,
+    Disconnected,
     NonTtyPass,
     NonTtyAllowed,
     NonTtyDeny,
 }
 
 impl SessionOutcome {
-    pub fn as_str(&self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Bypassed => "bypassed",
             Self::Verified => "verified",
             Self::Aborted => "aborted",
+            Self::Disconnected => "disconnected",
             Self::NonTtyPass => "non_tty_pass",
             Self::NonTtyAllowed => "non_tty_allowed",
             Self::NonTtyDeny => "non_tty_deny",
@@ -52,11 +54,12 @@ pub fn write_audit_log(path: Option<&Path>, record: &AuditRecord<'_>) {
     };
 
     let ts = utc_iso8601_now();
-    let user = sanitize_field(
-        &env::var("USER")
-            .or_else(|_| env::var("LOGNAME"))
-            .unwrap_or_else(|_| "unknown".to_string()),
-    );
+    let raw_user = env::var("USER")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| env::var("LOGNAME").ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| "unknown".to_string());
+    let user = sanitize_field(&raw_user);
     let peer = sanitize_field(&detect_peer_ip());
 
     let line = format!(
@@ -78,6 +81,7 @@ pub fn write_audit_log(path: Option<&Path>, record: &AuditRecord<'_>) {
 fn detect_peer_ip() -> String {
     if let Ok(conn) = env::var("SSH_CONNECTION").or_else(|_| env::var("SSH_CLIENT"))
         && let Some(ip) = conn.split_whitespace().next()
+        && !ip.is_empty()
     {
         return ip.to_string();
     }
@@ -85,9 +89,21 @@ fn detect_peer_ip() -> String {
 }
 
 fn sanitize_field(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_ascii_graphic() { c } else { '_' })
-        .collect()
+    let sanitized: String = s
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && !matches!(c, '=' | '"' | '\'') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() {
+        "unknown".to_string()
+    } else {
+        sanitized
+    }
 }
 
 fn utc_iso8601_now() -> String {
@@ -130,5 +146,13 @@ mod tests {
         assert_eq!(format_unix_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(format_unix_utc(1_709_164_800), "2024-02-29T00:00:00Z");
         assert_eq!(format_unix_utc(1_735_689_599), "2024-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn sanitizes_audit_fields_against_injection() {
+        assert_eq!(sanitize_field("ops=root \"bad\"\n"), "ops_root__bad__");
+        assert_eq!(sanitize_field("2001:db8::1"), "2001:db8::1");
+        assert_eq!(sanitize_field(""), "unknown");
+        assert_eq!(SessionOutcome::Disconnected.as_str(), "disconnected");
     }
 }

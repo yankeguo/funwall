@@ -25,6 +25,7 @@ enum ChallengeResult {
     Bypassed,
     Verified,
     Aborted,
+    Disconnected,
 }
 
 struct SessionStats {
@@ -64,14 +65,6 @@ fn main() {
         Ok(cfg) => cfg,
         Err(err) => {
             eprintln!("funwall: {err}");
-            process::exit(2);
-        }
-    };
-
-    let bypass_spec = match BypassSpec::parse(&cfg.bypass_key) {
-        Ok(spec) => spec,
-        Err(err) => {
-            eprintln!("funwall: invalid bypass_key: {err}");
             process::exit(2);
         }
     };
@@ -155,18 +148,20 @@ To authenticate, reconnect with a pseudo-terminal allocated (e.g.
         }
     }
 
-    let (result, stats) = match run_challenge(&cfg, bypass_spec, &session_id, started_at) {
-        Ok(res) => res,
-        Err(err) => {
-            eprintln!("funwall: terminal error: {err}");
-            process::exit(1);
-        }
-    };
+    let (result, stats) =
+        match run_challenge(&cfg, cfg.bypass_spec.clone(), &session_id, started_at) {
+            Ok(res) => res,
+            Err(err) => {
+                eprintln!("funwall: terminal error: {err}");
+                process::exit(1);
+            }
+        };
 
     let outcome = match result {
         ChallengeResult::Bypassed => SessionOutcome::Bypassed,
         ChallengeResult::Verified => SessionOutcome::Verified,
         ChallengeResult::Aborted => SessionOutcome::Aborted,
+        ChallengeResult::Disconnected => SessionOutcome::Disconnected,
     };
 
     audit::write_audit_log(
@@ -189,6 +184,9 @@ To authenticate, reconnect with a pseudo-terminal allocated (e.g.
                 cfg.banner
             );
             process::exit(130);
+        }
+        ChallengeResult::Disconnected => {
+            process::exit(1);
         }
         ChallengeResult::Bypassed | ChallengeResult::Verified => {
             if cli.demo {
@@ -291,55 +289,86 @@ fn run_challenge(
                 can_switch,
                 overlay,
             };
-            renderer.draw(&canvas, &meta)?;
+            if renderer.draw(&canvas, &meta).is_err() {
+                break ChallengeResult::Disconnected;
+            }
             dirty = false;
             last_drawn_sec = now_sec;
         }
 
-        if event::poll(Duration::from_millis(250))? {
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
+        let Ok(has_event) = event::poll(Duration::from_millis(250)) else {
+            break ChallengeResult::Disconnected;
+        };
+
+        if has_event {
+            let Ok(ev) = event::read() else {
+                break ChallengeResult::Disconnected;
+            };
+
+            match ev {
+                Event::Key(key)
+                    if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
+                {
+                    let is_press = key.kind == KeyEventKind::Press;
+                    let has_cmd_mod = key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+
                     inputs += 1;
                     dirty = true;
 
-                    // 1. Check silent human bypass trigger first
+                    // 1. Check silent human bypass trigger first (Press-only inside detector)
                     if bypass.feed(key) {
                         break ChallengeResult::Bypassed;
                     }
 
                     // 2. Abort on Ctrl+C / Ctrl+D / Ctrl+\ (never drops to shell)
-                    if is_abort_key(key) {
+                    if is_press && is_abort_key(key) {
                         break ChallengeResult::Aborted;
                     }
 
                     // 3. Handle overlay / gameplay inputs
                     if verified_pending {
-                        if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
+                        if is_press
+                            && !has_cmd_mod
+                            && matches!(key.code, KeyCode::Enter | KeyCode::Char(' '))
+                        {
                             break ChallengeResult::Verified;
                         }
                     } else if stage_clear_pending {
-                        if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
+                        if is_press
+                            && !has_cmd_mod
+                            && matches!(key.code, KeyCode::Enter | KeyCode::Char(' '))
+                        {
                             stage += 1;
                             current_kind = games::pick_from_pool(&cfg.games, Some(current_kind));
                             game = games::create_game(current_kind, cfg.difficulty);
                             stage_clear_pending = false;
                         }
                     } else if game.status() == GameStatus::GameOver {
-                        match key.code {
-                            KeyCode::Char('r' | 'R') | KeyCode::Enter | KeyCode::Char(' ') => {
-                                game.reset();
+                        if is_press && !has_cmd_mod {
+                            match key.code {
+                                KeyCode::Char('r' | 'R' | ' ') | KeyCode::Enter => {
+                                    game.reset();
+                                }
+                                KeyCode::Char('n' | 'N') if can_switch => {
+                                    current_kind =
+                                        games::pick_from_pool(&cfg.games, Some(current_kind));
+                                    game = games::create_game(current_kind, cfg.difficulty);
+                                }
+                                _ => {}
                             }
-                            KeyCode::Char('n' | 'N') if can_switch => {
-                                current_kind =
-                                    games::pick_from_pool(&cfg.games, Some(current_kind));
-                                game = games::create_game(current_kind, cfg.difficulty);
-                            }
-                            _ => {}
                         }
-                    } else if can_switch && matches!(key.code, KeyCode::Char('n' | 'N')) {
+                    } else if is_press
+                        && !has_cmd_mod
+                        && can_switch
+                        && matches!(key.code, KeyCode::Char('n' | 'N'))
+                    {
                         current_kind = games::pick_from_pool(&cfg.games, Some(current_kind));
                         game = games::create_game(current_kind, cfg.difficulty);
-                    } else if let Some(input) = map_game_input(key) {
+                    } else if let Some(input) = map_game_input(key)
+                        && (is_press || is_repeatable_input(input))
+                    {
                         game.handle_input(input);
                     }
                 }
@@ -382,8 +411,23 @@ fn is_abort_key(key: KeyEvent) -> bool {
         && matches!(key.code, KeyCode::Char('c' | 'C' | 'd' | 'D' | '\\'))
 }
 
+fn is_repeatable_input(input: GameInput) -> bool {
+    matches!(
+        input,
+        GameInput::Up
+            | GameInput::Down
+            | GameInput::Left
+            | GameInput::Right
+            | GameInput::Backspace
+            | GameInput::Undo
+    )
+}
+
 fn map_game_input(key: KeyEvent) -> Option<GameInput> {
-    if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+    if key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
         return None;
     }
     match key.code {

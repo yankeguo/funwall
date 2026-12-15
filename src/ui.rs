@@ -24,8 +24,10 @@ impl TerminalGuard {
         enable_raw_mode()?;
         let mut out = io::stdout();
         if let Err(err) = queue!(out, EnterAlternateScreen, Hide, Clear(ClearType::All))
-            .and_then(|_| out.flush())
+            .and_then(|()| out.flush())
         {
+            let _ = queue!(out, ResetColor, Show, LeaveAlternateScreen);
+            let _ = out.flush();
             let _ = disable_raw_mode();
             return Err(err);
         }
@@ -76,6 +78,8 @@ pub struct FrameMeta<'a> {
 
 pub struct Renderer {
     frame: Canvas,
+    prev_frame: Canvas,
+    has_prev: bool,
     last_term_size: (u16, u16),
     buffer: Vec<u8>,
 }
@@ -84,6 +88,8 @@ impl Renderer {
     pub fn new() -> Self {
         Self {
             frame: Canvas::new(FRAME_WIDTH, FRAME_HEIGHT),
+            prev_frame: Canvas::new(FRAME_WIDTH, FRAME_HEIGHT),
+            has_prev: false,
             last_term_size: (0, 0),
             buffer: Vec::with_capacity(8192),
         }
@@ -91,20 +97,28 @@ impl Renderer {
 
     pub fn draw(&mut self, game_canvas: &Canvas, meta: &FrameMeta<'_>) -> io::Result<()> {
         let (term_w, term_h) = terminal::size().unwrap_or((80, 24));
+        self.compose_frame(game_canvas, meta);
+        self.encode_frame(term_w, term_h)?;
+
+        if !self.buffer.is_empty() {
+            let mut out = io::stdout();
+            out.write_all(&self.buffer)?;
+            out.flush()?;
+        }
+        Ok(())
+    }
+
+    fn encode_frame(&mut self, term_w: u16, term_h: u16) -> io::Result<()> {
         let resized = (term_w, term_h) != self.last_term_size;
         self.last_term_size = (term_w, term_h);
 
-        self.compose_frame(game_canvas, meta);
-
         self.buffer.clear();
-        if resized {
-            queue!(self.buffer, Clear(ClearType::All))?;
-        }
 
         let tw = term_w as usize;
         let th = term_h as usize;
 
         if tw < 40 || th < 14 {
+            self.has_prev = false;
             queue!(
                 self.buffer,
                 Clear(ClearType::All),
@@ -116,9 +130,12 @@ impl Renderer {
                 "Terminal too small ({tw}x{th}). Resize to at least 80x24."
             )?;
             queue!(self.buffer, ResetColor)?;
-            let mut out = io::stdout();
-            out.write_all(&self.buffer)?;
-            return out.flush();
+            return Ok(());
+        }
+
+        let full_redraw = resized || !self.has_prev;
+        if full_redraw {
+            queue!(self.buffer, Clear(ClearType::All))?;
         }
 
         let offset_x = tw.saturating_sub(FRAME_WIDTH) / 2;
@@ -128,12 +145,28 @@ impl Renderer {
 
         let mut cur_fg = Color::Default;
         let mut cur_bold = false;
-        queue!(self.buffer, ResetColor)?;
+        let mut wrote_any = false;
 
         for y in 0..visible_h {
-            queue!(self.buffer, MoveTo(offset_x as u16, (offset_y + y) as u16))?;
+            let mut cursor_x: Option<usize> = None;
             for x in 0..visible_w {
                 let cell = self.frame.get(x, y).unwrap_or_default();
+                if !full_redraw && self.prev_frame.get(x, y) == Some(cell) {
+                    continue;
+                }
+
+                if !wrote_any {
+                    queue!(self.buffer, ResetColor)?;
+                    wrote_any = true;
+                }
+
+                if cursor_x != Some(x) {
+                    queue!(
+                        self.buffer,
+                        MoveTo((offset_x + x) as u16, (offset_y + y) as u16)
+                    )?;
+                }
+
                 if cell.bold != cur_bold {
                     if cell.bold {
                         queue!(self.buffer, SetAttribute(Attribute::Bold))?;
@@ -146,16 +179,21 @@ impl Renderer {
                     queue!(self.buffer, SetForegroundColor(to_term_color(cell.fg)))?;
                     cur_fg = cell.fg;
                 }
+
                 let mut utf8 = [0u8; 4];
                 let s = cell.ch.encode_utf8(&mut utf8);
                 self.buffer.extend_from_slice(s.as_bytes());
+                cursor_x = Some(x + 1);
             }
         }
 
-        queue!(self.buffer, ResetColor)?;
-        let mut out = io::stdout();
-        out.write_all(&self.buffer)?;
-        out.flush()
+        if wrote_any {
+            queue!(self.buffer, ResetColor)?;
+        }
+
+        self.prev_frame.copy_from(&self.frame);
+        self.has_prev = true;
+        Ok(())
     }
 
     fn compose_frame(&mut self, game_canvas: &Canvas, meta: &FrameMeta<'_>) {
@@ -166,18 +204,20 @@ impl Renderer {
         let single_line = format!("+{}+", "-".repeat(FRAME_WIDTH - 2));
 
         self.frame.put_str(0, 0, &double_line, Color::Cyan, true);
-        self.frame.put_str(0, 3, &single_line, Color::DarkGrey, false);
-        self.frame.put_str(0, 20, &single_line, Color::DarkGrey, false);
+        self.frame
+            .put_str(0, 3, &single_line, Color::DarkGrey, false);
+        self.frame
+            .put_str(0, 20, &single_line, Color::DarkGrey, false);
         self.frame.put_str(0, 23, &double_line, Color::Cyan, true);
 
         for y in 1..23 {
             if y == 3 || y == 20 {
                 continue;
             }
-            let border_color = if !(3..=20).contains(&y) {
-                Color::Cyan
-            } else {
+            let border_color = if (3..=20).contains(&y) {
                 Color::DarkGrey
+            } else {
+                Color::Cyan
             };
             self.frame.set(0, y, '|', border_color, false);
             self.frame.set(FRAME_WIDTH - 1, y, '|', border_color, false);
@@ -186,11 +226,13 @@ impl Renderer {
         // Row 1: Security Gateway header
         let header_left = format!(" [{}] HUMAN VERIFICATION REQUIRED", meta.banner);
         let header_right = format!("SESSION: {} ", meta.session_id);
-        self.frame.put_str(1, 1, &truncate(&header_left, 52), Color::Yellow, true);
+        self.frame
+            .put_str(1, 1, &truncate(&header_left, 52), Color::Yellow, true);
         let rx = FRAME_WIDTH
             .saturating_sub(1)
             .saturating_sub(header_right.len());
-        self.frame.put_str(rx, 1, &header_right, Color::DarkGrey, false);
+        self.frame
+            .put_str(rx, 1, &header_right, Color::DarkGrey, false);
 
         // Row 2: Telemetry bar (Module, Score/Target, Stage, Elapsed, Extra)
         let stage_str = match meta.total_stages {
@@ -219,8 +261,11 @@ impl Renderer {
         // Highlight score if target reached
         if meta.score >= meta.target_score && meta.target_score > 0 {
             let score_badge = format!("{:>4}/{:<4}", meta.score, meta.target_score);
-            if let Some(pos) = status_line.find(&score_badge) {
-                self.frame.put_str(1 + pos, 2, &score_badge, Color::Green, true);
+            if let Some(pos) = status_line.find(&score_badge)
+                && 1 + pos + score_badge.len() < FRAME_WIDTH
+            {
+                self.frame
+                    .put_str(1 + pos, 2, &score_badge, Color::Green, true);
             }
         }
 
@@ -306,12 +351,13 @@ impl Renderer {
         let bx = (FRAME_WIDTH - box_w) / 2;
         let by = 4 + (CANVAS_HEIGHT.saturating_sub(box_h)) / 2;
 
-        self.frame
-            .fill_rect(bx, by, box_w, box_h, Cell::default());
+        self.frame.fill_rect(bx, by, box_w, box_h, Cell::default());
         self.frame.draw_box(bx, by, box_w, box_h, border_color);
 
-        let title_x = bx + box_w.saturating_sub(title.len()) / 2;
-        self.frame.put_str(title_x, by + 1, title, border_color, true);
+        let title_trimmed = truncate(title, box_w - 4);
+        let title_x = bx + box_w.saturating_sub(title_trimmed.chars().count()) / 2;
+        self.frame
+            .put_str(title_x, by + 1, &title_trimmed, border_color, true);
 
         for cx in (bx + 1)..(bx + box_w - 1) {
             self.frame.set(cx, by + 2, '-', Color::DarkGrey, false);
@@ -319,10 +365,9 @@ impl Renderer {
 
         for (i, line) in lines.iter().take(4).enumerate() {
             let trimmed = truncate(line, box_w - 4);
-            let lx = bx + box_w.saturating_sub(trimmed.len()) / 2;
+            let lx = bx + box_w.saturating_sub(trimmed.chars().count()) / 2;
             let color = if i == 3 { Color::Cyan } else { Color::White };
-            self.frame
-                .put_str(lx, by + 3 + i, &trimmed, color, i == 3);
+            self.frame.put_str(lx, by + 3 + i, &trimmed, color, i == 3);
         }
     }
 }
@@ -395,15 +440,126 @@ mod tests {
                         .collect();
                     assert!(
                         !line.contains("..."),
-                        "truncated line for {:?}/{:?} row {}: {}",
-                        kind,
-                        diff,
-                        row,
-                        line
+                        "truncated line for {kind:?}/{diff:?} row {row}: {line}"
                     );
                 }
             }
         }
     }
-}
 
+    #[test]
+    fn differential_renderer_skips_unchanged_frames_and_minimizes_tick_bytes() {
+        let mut renderer = Renderer::new();
+        let mut canvas = Canvas::new(CANVAS_WIDTH, CANVAS_HEIGHT);
+        let game = create_game(GameKind::Sudoku, Difficulty::Normal);
+        game.render(&mut canvas);
+
+        let objective = game.objective();
+        let extra = game.extra_status();
+        let mut meta = FrameMeta {
+            banner: "AUTH GATEWAY",
+            session_id: "FW-1234-5678",
+            codename: game.kind().codename(),
+            score: game.score(),
+            target_score: game.target_score(),
+            stage: 1,
+            total_stages: Some(1),
+            elapsed_secs: 5,
+            extra_status: &extra,
+            objective: &objective,
+            controls: game.controls_hint(),
+            can_switch: true,
+            overlay: Overlay::None,
+        };
+
+        // 1. Initial frame is a full redraw
+        renderer.compose_frame(&canvas, &meta);
+        renderer.encode_frame(80, 24).unwrap();
+        let full_bytes = renderer.buffer.len();
+        assert!(
+            full_bytes > 1500,
+            "expected full redraw bytes, got {full_bytes}"
+        );
+
+        // 2. Identical frame emits zero bytes
+        renderer.compose_frame(&canvas, &meta);
+        renderer.encode_frame(80, 24).unwrap();
+        assert_eq!(renderer.buffer.len(), 0);
+
+        // 3. 1-second clock tick emits only a tiny diff
+        meta.elapsed_secs = 6;
+        renderer.compose_frame(&canvas, &meta);
+        renderer.encode_frame(80, 24).unwrap();
+        let tick_bytes = renderer.buffer.len();
+        assert!(
+            tick_bytes > 0 && tick_bytes < 100,
+            "expected tiny tick diff, got {tick_bytes}"
+        );
+
+        // 4. Resize triggers full redraw again
+        renderer.compose_frame(&canvas, &meta);
+        renderer.encode_frame(100, 30).unwrap();
+        assert!(renderer.buffer.len() > 1500);
+
+        // 5. Small terminal notice resets diff baseline so resizing back redraws fully
+        renderer.compose_frame(&canvas, &meta);
+        renderer.encode_frame(30, 10).unwrap();
+        assert!(!renderer.has_prev);
+        renderer.compose_frame(&canvas, &meta);
+        renderer.encode_frame(80, 24).unwrap();
+        assert!(renderer.buffer.len() > 1500);
+    }
+
+    #[test]
+    fn frame_borders_remain_intact_across_overlays_and_extreme_values() {
+        let mut renderer = Renderer::new();
+        let mut canvas = Canvas::new(CANVAS_WIDTH, CANVAS_HEIGHT);
+        let game = create_game(GameKind::Game2048, Difficulty::Hard);
+        game.render(&mut canvas);
+
+        let objective = game.objective();
+        let overlays = [
+            Overlay::None,
+            Overlay::GameOver {
+                score: 12_000,
+                target: 12_000,
+            },
+            Overlay::StageCleared {
+                stage: 99_999,
+                score: 12_000,
+            },
+            Overlay::Verified { score: 12_000 },
+        ];
+
+        for overlay in overlays {
+            let meta = FrameMeta {
+                banner: "EXTREMELY LONG SECURITY GATEWAY BANNER NAME FOR STRESS TESTING",
+                session_id: "FW-FFFF-FFFF",
+                codename: GameKind::Othello.codename(),
+                score: 12_000,
+                target_score: 12_000,
+                stage: 99,
+                total_stages: None,
+                elapsed_secs: 5_999,
+                extra_status: "YOU:64 CPU:64",
+                objective: &objective,
+                controls: game.controls_hint(),
+                can_switch: true,
+                overlay,
+            };
+            renderer.compose_frame(&canvas, &meta);
+
+            for y in 0..FRAME_HEIGHT {
+                let left = renderer.frame.get(0, y).unwrap().ch;
+                let right = renderer.frame.get(FRAME_WIDTH - 1, y).unwrap().ch;
+                if matches!(y, 0 | 3 | 20 | 23) {
+                    assert_eq!(left, '+');
+                    assert_eq!(right, '+');
+                } else {
+                    assert_eq!(left, '|');
+                    assert_eq!(right, '|');
+                }
+            }
+        }
+    }
+}

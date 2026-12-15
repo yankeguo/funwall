@@ -37,12 +37,14 @@ pub struct LoadedConfigSource {
     pub path: PathBuf,
     pub world_readable: bool,
     pub defines_bypass_key: bool,
+    pub set_ignore_user_in_non_system: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct EffectiveConfig {
     pub shell: Option<PathBuf>,
     pub bypass_key: String,
+    pub bypass_spec: BypassSpec,
     pub games: Vec<GameKind>,
     pub difficulty: Difficulty,
     pub stages: u32,
@@ -64,14 +66,14 @@ impl EffectiveConfig {
         let mut cfg = Self::defaults();
 
         if let Some(explicit_path) = cli.config.as_deref() {
-            let (file_cfg, source) = read_config_file(explicit_path)?;
+            let (file_cfg, source) = read_config_file(explicit_path, false)?;
             cfg.apply_file(file_cfg)?;
             cfg.sources.push(source);
         } else {
             let mut ignore_user = false;
             let sys_path = Path::new(SYSTEM_CONFIG_PATH);
             if sys_path.exists() {
-                let (file_cfg, source) = read_config_file(sys_path)?;
+                let (file_cfg, source) = read_config_file(sys_path, true)?;
                 ignore_user = file_cfg.ignore_user_config.unwrap_or(false);
                 cfg.apply_file(file_cfg)?;
                 cfg.sources.push(source);
@@ -83,7 +85,7 @@ impl EffectiveConfig {
                 if ignore_user {
                     cfg.ignored_user_config = true;
                 } else {
-                    let (file_cfg, source) = read_config_file(&user_path)?;
+                    let (file_cfg, source) = read_config_file(&user_path, false)?;
                     cfg.apply_file(file_cfg)?;
                     cfg.sources.push(source);
                 }
@@ -91,6 +93,8 @@ impl EffectiveConfig {
         }
 
         cfg.apply_cli(cli)?;
+        cfg.bypass_spec =
+            BypassSpec::parse(&cfg.bypass_key).map_err(|e| format!("invalid bypass_key: {e}"))?;
         Ok(cfg)
     }
 
@@ -98,6 +102,7 @@ impl EffectiveConfig {
         Self {
             shell: None,
             bypass_key: "q".to_string(),
+            bypass_spec: BypassSpec::parse("q").expect("default bypass key 'q' is valid"),
             games: GameKind::ALL.to_vec(),
             difficulty: Difficulty::Normal,
             stages: 1,
@@ -128,23 +133,33 @@ impl EffectiveConfig {
         }
         if let Some(stages) = file.stages {
             self.stages = stages;
+            if stages > 0 && file.endless.is_none() {
+                self.endless = false;
+            }
         }
         if let Some(endless) = file.endless {
+            if !endless && file.stages == Some(0) {
+                return Err(
+                    "conflicting config: endless = false cannot be combined with stages = 0"
+                        .to_string(),
+                );
+            }
             self.endless = endless;
+            if !endless && self.stages == 0 && file.stages.is_none() {
+                self.stages = 1;
+            }
         }
         if let Some(non_tty) = file.non_tty {
             self.non_tty = non_tty;
         }
         if let Some(allow) = file.allow_non_tty_commands {
-            self.allow_non_tty_commands = allow
-                .into_iter()
-                .filter(|s| !s.trim().is_empty())
-                .collect();
+            self.allow_non_tty_commands =
+                allow.into_iter().filter(|s| !s.trim().is_empty()).collect();
         }
         if let Some(banner) = file.banner
-            && !banner.trim().is_empty()
+            && let Some(clean) = sanitize_banner(&banner)
         {
-            self.banner = banner;
+            self.banner = clean;
         }
         if let Some(log_file) = file.log_file {
             self.log_file = Some(log_file);
@@ -157,7 +172,7 @@ impl EffectiveConfig {
             self.shell = Some(shell.clone());
         }
         if let Some(ref bypass_key) = cli.bypass_key {
-            self.bypass_key = bypass_key.clone();
+            self.bypass_key.clone_from(bypass_key);
         }
         if let Some(ref game_spec) = cli.game {
             self.games = parse_game_spec(game_spec)?;
@@ -165,11 +180,23 @@ impl EffectiveConfig {
         if let Some(difficulty) = cli.difficulty {
             self.difficulty = difficulty;
         }
+        if cli.endless == Some(false) && cli.stages == Some(0) {
+            return Err(
+                "conflicting options: --endless=false cannot be combined with --stages=0"
+                    .to_string(),
+            );
+        }
         if let Some(stages) = cli.stages {
             self.stages = stages;
+            if stages > 0 && cli.endless.is_none() {
+                self.endless = false;
+            }
         }
         if let Some(endless) = cli.endless {
             self.endless = endless;
+            if !endless && self.stages == 0 && cli.stages.is_none() {
+                self.stages = 1;
+            }
         }
         if let Some(non_tty) = cli.non_tty {
             self.non_tty = non_tty;
@@ -182,14 +209,36 @@ impl EffectiveConfig {
                 .collect();
         }
         if let Some(ref banner) = cli.banner
-            && !banner.trim().is_empty()
+            && let Some(clean) = sanitize_banner(banner)
         {
-            self.banner = banner.clone();
+            self.banner = clean;
         }
         if let Some(ref log_file) = cli.log_file {
             self.log_file = Some(log_file.clone());
         }
         Ok(())
+    }
+}
+
+/// Sanitize a banner string into single-line printable ASCII so it cannot break
+/// the 80x24 frame geometry or smuggle terminal escape sequences.
+fn sanitize_banner(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_ascii_graphic() {
+            out.push(ch);
+            prev_space = false;
+        } else if (ch == ' ' || ch == '\t') && !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
     }
 }
 
@@ -211,7 +260,10 @@ pub fn default_user_config_path() -> Option<PathBuf> {
     )
 }
 
-fn read_config_file(path: &Path) -> Result<(FileConfig, LoadedConfigSource), String> {
+fn read_config_file(
+    path: &Path,
+    is_system: bool,
+) -> Result<(FileConfig, LoadedConfigSource), String> {
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("failed to read config '{}': {e}", path.display()))?;
     let parsed: FileConfig = toml::from_str(&raw)
@@ -220,6 +272,7 @@ fn read_config_file(path: &Path) -> Result<(FileConfig, LoadedConfigSource), Str
         path: path.to_path_buf(),
         world_readable: is_world_readable(path),
         defines_bypass_key: parsed.bypass_key.is_some(),
+        set_ignore_user_in_non_system: !is_system && parsed.ignore_user_config.unwrap_or(false),
     };
     Ok((parsed, source))
 }
@@ -227,9 +280,7 @@ fn read_config_file(path: &Path) -> Result<(FileConfig, LoadedConfigSource), Str
 #[cfg(unix)]
 fn is_world_readable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path)
-        .map(|m| (m.permissions().mode() & 0o004) != 0)
-        .unwrap_or(false)
+    fs::metadata(path).is_ok_and(|m| (m.permissions().mode() & 0o004) != 0)
 }
 
 #[cfg(not(unix))]
@@ -260,7 +311,7 @@ pub fn parse_game_list(items: &[String]) -> Result<Vec<GameKind>, String> {
             return Ok(GameKind::ALL.to_vec());
         }
         let kind = GameKind::from_slug(&lower).ok_or_else(|| {
-            let valid: Vec<&str> = GameKind::ALL.iter().map(GameKind::slug).collect();
+            let valid: Vec<&str> = GameKind::ALL.iter().copied().map(GameKind::slug).collect();
             format!(
                 "unknown game '{item}' (expected 'random' or one of: {})",
                 valid.join(", ")
@@ -292,16 +343,17 @@ pub fn is_non_tty_command_allowed(command: &str, allowed_prefixes: &[String]) ->
     }
 
     for raw_prefix in allowed_prefixes {
-        if raw_prefix.trim().is_empty() {
+        let prefix = raw_prefix.trim_start();
+        if prefix.trim().is_empty() {
             continue;
         }
-        if raw_prefix.ends_with(' ') {
-            if cmd.starts_with(raw_prefix.as_str()) {
+        if prefix.ends_with(' ') {
+            if cmd.starts_with(prefix) {
                 return true;
             }
-        } else if cmd == raw_prefix.as_str()
+        } else if cmd == prefix
             || cmd
-                .strip_prefix(raw_prefix.as_str())
+                .strip_prefix(prefix)
                 .is_some_and(|rest| rest.starts_with(char::is_whitespace))
         {
             return true;
@@ -312,12 +364,11 @@ pub fn is_non_tty_command_allowed(command: &str, allowed_prefixes: &[String]) ->
 
 fn contains_shell_metacharacters(cmd: &str) -> bool {
     cmd.contains("$(")
-        || cmd.chars().any(|c| {
-            matches!(
-                c,
-                ';' | '|' | '&' | '`' | '\n' | '\r' | '>' | '<' | '\0'
-            )
-        })
+        || cmd.contains("${")
+        || cmd.contains("=(")
+        || cmd
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ';' | '|' | '&' | '`' | '>' | '<'))
 }
 
 pub fn sample_config_toml() -> &'static str {
@@ -341,6 +392,7 @@ bypass_key = "q"
 
 # Endless tarpit mode: reaching the target score loads another verification game
 # instead of unlocking the shell. Only the bypass key unlocks access.
+# (Built-in CLI default is false for quick testing; true is recommended for SSH.)
 endless = true
 
 # Number of stages required when endless = false (0 is equivalent to endless = true).
@@ -359,9 +411,16 @@ games = ["2048", "minesweeper", "sokoban", "sudoku", "mastermind", "othello"]
 non_tty = "deny"
 
 # Optional command prefixes allowed through even when non_tty = "deny".
-# Shell chaining/substitution characters (;, |, &, `, $(), <, >) are always rejected.
+# Shell chaining/substitution metacharacters (;, |, &, `, $(), ${}, =(), <, >, controls)
+# are always rejected. Prefer exact subsystem paths or strict sink/source prefixes
+# (avoid bare "scp " because scp accepts -S/-o flags).
 # Example for SFTP/SCP:
-#   allow_non_tty_commands = ["/usr/lib/openssh/sftp-server", "/usr/libexec/sftp-server", "scp "]
+#   allow_non_tty_commands = [
+#     "/usr/lib/openssh/sftp-server",
+#     "/usr/libexec/sftp-server",
+#     "scp -t ",
+#     "scp -f ",
+#   ]
 allow_non_tty_commands = []
 
 # Generic gateway label shown in the top banner (avoid words like "honeypot" or "game").
@@ -381,8 +440,6 @@ banner = "AUTH GATEWAY"
 
 pub fn print_check_config(cli: &Cli) -> Result<(), String> {
     let cfg = EffectiveConfig::load(cli)?;
-    let bypass_spec = BypassSpec::parse(&cfg.bypass_key)
-        .map_err(|e| format!("invalid bypass_key: {e}"))?;
 
     println!("funwall configuration check");
     println!("===========================");
@@ -391,20 +448,26 @@ pub fn print_check_config(cli: &Cli) -> Result<(), String> {
         println!("config files    : (none loaded; using defaults / env / CLI)");
     } else {
         for (i, src) in cfg.sources.iter().enumerate() {
-            let label = if i == 0 { "config files    :" } else { "                 " };
+            let label = if i == 0 {
+                "config files    :"
+            } else {
+                "                 "
+            };
             println!("{label} {}", src.path.display());
         }
     }
     if cfg.ignored_user_config {
-        println!("note            : user config ignored due to ignore_user_config = true in {SYSTEM_CONFIG_PATH}");
+        println!(
+            "note            : user config ignored due to ignore_user_config = true in {SYSTEM_CONFIG_PATH}"
+        );
     }
 
-    let bypass_summary = if cfg.bypass_key == "q" {
+    let bypass_summary = if cfg.bypass_spec.is_default_q() {
         "q (default)".to_string()
     } else {
-        format!("*** (custom, {})", bypass_spec.describe_redacted())
+        format!("*** (custom, {})", cfg.bypass_spec.describe_redacted())
     };
-    let game_slugs: Vec<&str> = cfg.games.iter().map(GameKind::slug).collect();
+    let game_slugs: Vec<&str> = cfg.games.iter().copied().map(GameKind::slug).collect();
 
     println!("bypass_key      : {bypass_summary}");
     println!("games           : {}", game_slugs.join(", "));
@@ -440,7 +503,13 @@ pub fn print_check_config(cli: &Cli) -> Result<(), String> {
 
     if let Some(ref log_path) = cfg.log_file {
         match check_log_writable(log_path) {
-            Ok(()) => println!("log_file        : {} [OK]", log_path.display()),
+            Ok(LogCheckStatus::Writable) => {
+                println!("log_file        : {} [OK]", log_path.display());
+            }
+            Ok(LogCheckStatus::ParentDirExists) => println!(
+                "log_file        : {} [OK (file will be created on first session)]",
+                log_path.display()
+            ),
             Err(err) => {
                 println!("log_file        : {} [WARNING: {err}]", log_path.display());
             }
@@ -450,9 +519,15 @@ pub fn print_check_config(cli: &Cli) -> Result<(), String> {
     }
 
     for src in &cfg.sources {
-        if src.defines_bypass_key && src.world_readable && cfg.bypass_key != "q" {
+        if src.defines_bypass_key && src.world_readable && !cfg.bypass_spec.is_default_q() {
             println!(
                 "warning         : '{}' defines a custom bypass_key and is world-readable; consider `chmod 600` or `chmod 640`",
+                src.path.display()
+            );
+        }
+        if src.set_ignore_user_in_non_system {
+            println!(
+                "warning         : '{}' sets ignore_user_config = true, which only takes effect in {SYSTEM_CONFIG_PATH}",
                 src.path.display()
             );
         }
@@ -466,12 +541,17 @@ pub fn print_check_config(cli: &Cli) -> Result<(), String> {
     }
 }
 
-fn check_log_writable(path: &Path) -> Result<(), String> {
+enum LogCheckStatus {
+    Writable,
+    ParentDirExists,
+}
+
+fn check_log_writable(path: &Path) -> Result<LogCheckStatus, String> {
     if path.exists() {
         OpenOptions::new()
             .append(true)
             .open(path)
-            .map(|_| ())
+            .map(|_| LogCheckStatus::Writable)
             .map_err(|e| format!("cannot open for append: {e}"))
     } else if let Some(parent) = path.parent() {
         let dir = if parent.as_os_str().is_empty() {
@@ -479,12 +559,24 @@ fn check_log_writable(path: &Path) -> Result<(), String> {
         } else {
             parent
         };
-        if !dir.is_dir() {
-            return Err(format!("parent directory '{}' does not exist", dir.display()));
+        let meta = fs::metadata(dir).map_err(|e| {
+            format!(
+                "parent directory '{}' is not accessible: {e}",
+                dir.display()
+            )
+        })?;
+        if !meta.is_dir() {
+            return Err(format!(
+                "parent path '{}' is not a directory",
+                dir.display()
+            ));
         }
-        Ok(())
+        if meta.permissions().readonly() {
+            return Err(format!("parent directory '{}' is read-only", dir.display()));
+        }
+        Ok(LogCheckStatus::ParentDirExists)
     } else {
-        Ok(())
+        Ok(LogCheckStatus::ParentDirExists)
     }
 }
 
@@ -540,21 +632,34 @@ command=\"{exe_str}\" ssh-ed25519 AAAA...
 mod tests {
     use super::*;
     use clap::Parser;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    fn temp_toml(content: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = env::temp_dir().join(format!("funwall-test-{nanos}.toml"));
-        fs::write(&path, content).unwrap();
-        path
+    struct TempToml(PathBuf);
+
+    impl TempToml {
+        fn new(content: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path =
+                env::temp_dir().join(format!("funwall-test-{}-{seq}.toml", std::process::id()));
+            fs::write(&path, content).unwrap();
+            Self(path)
+        }
+
+        fn as_str(&self) -> &str {
+            self.0.to_str().unwrap()
+        }
+    }
+
+    impl Drop for TempToml {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
     }
 
     #[test]
     fn loads_toml_and_allows_cli_override() {
-        let path = temp_toml(
+        let tmp = TempToml::new(
             r#"
             bypass_key = "iddqd"
             endless = true
@@ -562,23 +667,23 @@ mod tests {
             games = ["2048", "minesweeper"]
             non_tty = "pass"
             banner = "CORP GATE"
-            allow_non_tty_commands = ["/usr/lib/openssh/sftp-server", "scp "]
+            allow_non_tty_commands = ["/usr/lib/openssh/sftp-server", "scp -t "]
             "#,
         );
 
         let cli = Cli::parse_from([
             "funwall",
             "-C",
-            path.to_str().unwrap(),
+            tmp.as_str(),
             "-d",
             "easy",
             "--endless=false",
         ]);
         let cfg = EffectiveConfig::load(&cli).unwrap();
-        let _ = fs::remove_file(&path);
 
         assert_eq!(cfg.bypass_key, "iddqd");
         assert!(!cfg.endless);
+        assert!(!cfg.is_endless());
         assert_eq!(cfg.difficulty, Difficulty::Easy);
         assert_eq!(cfg.games, vec![GameKind::Game2048, GameKind::Minesweeper]);
         assert_eq!(cfg.non_tty, NonTtyPolicy::Pass);
@@ -587,11 +692,40 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_toml_fields() {
-        let path = temp_toml("unknown_typo = true\n");
-        let cli = Cli::parse_from(["funwall", "-C", path.to_str().unwrap()]);
+    fn cli_stages_overrides_endless_from_config() {
+        let tmp = TempToml::new("endless = true\n");
+        let cli = Cli::parse_from(["funwall", "-C", tmp.as_str(), "--stages", "3"]);
+        let cfg = EffectiveConfig::load(&cli).unwrap();
+        assert!(!cfg.is_endless());
+        assert_eq!(cfg.stages, 3);
+    }
+
+    #[test]
+    fn rejects_contradictory_endless_and_zero_stages() {
+        let cli = Cli::parse_from(["funwall", "--endless=false", "--stages", "0"]);
         let err = EffectiveConfig::load(&cli).unwrap_err();
-        let _ = fs::remove_file(&path);
+        assert!(err.contains("conflicting"));
+
+        let tmp = TempToml::new("endless = false\nstages = 0\n");
+        let cli2 = Cli::parse_from(["funwall", "-C", tmp.as_str()]);
+        assert!(EffectiveConfig::load(&cli2).is_err());
+    }
+
+    #[test]
+    fn sanitizes_banner_control_and_escape_sequences() {
+        let tmp = TempToml::new("banner = \"  CORP\\u001B[31m\\n  GATE  \"\n");
+        let cli = Cli::parse_from(["funwall", "-C", tmp.as_str()]);
+        let cfg = EffectiveConfig::load(&cli).unwrap();
+        assert!(!cfg.banner.contains('\x1b'));
+        assert!(!cfg.banner.contains('\n'));
+        assert_eq!(cfg.banner, "CORP[31m GATE");
+    }
+
+    #[test]
+    fn rejects_unknown_toml_fields() {
+        let tmp = TempToml::new("unknown_typo = true\n");
+        let cli = Cli::parse_from(["funwall", "-C", tmp.as_str()]);
+        let err = EffectiveConfig::load(&cli).unwrap_err();
         assert!(err.contains("unknown field"));
     }
 
@@ -599,7 +733,7 @@ mod tests {
     fn non_tty_whitelist_blocks_shell_injection() {
         let allow = vec![
             "/usr/lib/openssh/sftp-server".to_string(),
-            "scp ".to_string(),
+            " scp -t ".to_string(),
         ];
         assert!(is_non_tty_command_allowed(
             "/usr/lib/openssh/sftp-server",
@@ -607,10 +741,14 @@ mod tests {
         ));
         assert!(is_non_tty_command_allowed("scp -t /tmp/file.txt", &allow));
 
-        // Must block chaining, pipes, command substitution, and prefix spoofing
-        assert!(!is_non_tty_command_allowed("scp -f /etc/passwd; id", &allow));
-        assert!(!is_non_tty_command_allowed("scp $(whoami) /tmp", &allow));
-        assert!(!is_non_tty_command_allowed("scp a | cat", &allow));
+        // Must block chaining, pipes, command/parameter/zsh substitution, control chars, and prefix spoofing
+        assert!(!is_non_tty_command_allowed("scp -t /tmp/x; id", &allow));
+        assert!(!is_non_tty_command_allowed("scp -t $(whoami)", &allow));
+        assert!(!is_non_tty_command_allowed("scp -t ${IFS}id", &allow));
+        assert!(!is_non_tty_command_allowed("scp -t =(id)", &allow));
+        assert!(!is_non_tty_command_allowed("scp -t a | cat", &allow));
+        assert!(!is_non_tty_command_allowed("scp -t a\nid", &allow));
+        assert!(!is_non_tty_command_allowed("scp -t \x1b[31ma", &allow));
         assert!(!is_non_tty_command_allowed(
             "/usr/lib/openssh/sftp-server-evil",
             &allow

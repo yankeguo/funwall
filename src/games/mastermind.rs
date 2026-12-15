@@ -60,7 +60,10 @@ impl MastermindGame {
             .collect();
         self.current.clear();
         self.history.clear();
-        self.status_msg = format!("Enter {} digits (1-{}), then press Enter.", self.code_len, self.max_digit);
+        self.status_msg = format!(
+            "Enter {} digits (1-{}), then press Enter.",
+            self.code_len, self.max_digit
+        );
     }
 
     fn submit(&mut self) {
@@ -90,11 +93,7 @@ impl MastermindGame {
             }
         } else if self.history.len() >= self.max_attempts {
             self.status = GameStatus::GameOver;
-            let code_str: String = self
-                .secret
-                .iter()
-                .map(|d| char::from(b'0' + *d))
-                .collect();
+            let code_str: String = self.secret.iter().map(|d| char::from(b'0' + *d)).collect();
             self.status_msg = format!("Out of attempts. Secret code was [{code_str}].");
         } else {
             self.status_msg = format!(
@@ -133,7 +132,11 @@ impl Game for MastermindGame {
     }
 
     fn controls_hint(&self) -> &'static str {
-        "1-8:Digit | BS:Del | Enter:Submit"
+        if self.max_digit <= 6 {
+            "1-6:Digit | BS:Del | Enter:Submit"
+        } else {
+            "1-8:Digit | BS:Del | Enter:Submit"
+        }
     }
 
     fn objective(&self) -> String {
@@ -165,6 +168,9 @@ impl Game for MastermindGame {
                     self.current.push(d);
                 }
             }
+            GameInput::Digit(d) => {
+                self.status_msg = format!("Invalid digit {d}: use digits 1-{}.", self.max_digit);
+            }
             GameInput::Backspace | GameInput::Undo => {
                 self.current.pop();
             }
@@ -191,7 +197,10 @@ impl Game for MastermindGame {
         canvas.put_str(
             lx + 2,
             ly,
-            &format!("[ CIPHER LOG - ROUND {}/{} ]", self.round, self.rounds_required),
+            &format!(
+                "[ CIPHER LOG - ROUND {}/{} ]",
+                self.round, self.rounds_required
+            ),
             Color::Cyan,
             true,
         );
@@ -199,11 +208,11 @@ impl Game for MastermindGame {
         // Render up to 12 previous attempts
         for (i, row) in self.history.iter().enumerate().take(12) {
             let y = ly + 1 + i;
-            let digits: String = row
-                .guess
-                .iter()
-                .map(|d| format!("{d} "))
-                .collect();
+            let mut digits = String::with_capacity(row.guess.len() * 2);
+            for &d in &row.guess {
+                digits.push(char::from(b'0' + d));
+                digits.push(' ');
+            }
             canvas.put_str(
                 lx + 2,
                 y,
@@ -216,20 +225,28 @@ impl Game for MastermindGame {
                 feedback_x,
                 y,
                 &format!("| EXACT:{}", row.exact),
-                if row.exact > 0 { Color::Green } else { Color::DarkGrey },
+                if row.exact > 0 {
+                    Color::Green
+                } else {
+                    Color::DarkGrey
+                },
                 row.exact > 0,
             );
             canvas.put_str(
                 feedback_x + 11,
                 y,
                 &format!("NEAR:{}", row.near),
-                if row.near > 0 { Color::Yellow } else { Color::DarkGrey },
+                if row.near > 0 {
+                    Color::Yellow
+                } else {
+                    Color::DarkGrey
+                },
                 row.near > 0,
             );
         }
 
         // Current input line at row 13
-        let mut slots = String::new();
+        let mut slots = String::with_capacity(self.code_len * 2);
         for idx in 0..self.code_len {
             if let Some(&d) = self.current.get(idx) {
                 slots.push(char::from(b'0' + d));
@@ -245,7 +262,7 @@ impl Game for MastermindGame {
             Color::Yellow,
             true,
         );
-        canvas.put_str(lx + 2, 14, &self.status_msg, Color::DarkGrey, false);
+        canvas.put_str_clipped(lx + 2, 14, 41, &self.status_msg, Color::DarkGrey, false);
 
         // Right protocol box: x=47, y=0, w=28, h=16
         let rx = 47usize;
@@ -254,20 +271,40 @@ impl Game for MastermindGame {
         canvas.put_str(rx + 2, ry, "[ DECRYPTION SPEC ]", Color::White, true);
 
         let left = self.max_attempts.saturating_sub(self.history.len());
-        canvas.put_str(rx + 2, 2, &format!("CODE LEN : {} digits", self.code_len), Color::White, false);
-        canvas.put_str(rx + 2, 3, &format!("DIGITS   : 1 .. {}", self.max_digit), Color::Cyan, true);
+        let rounds_cracked = if self.status == GameStatus::Won {
+            self.rounds_required
+        } else {
+            self.round.saturating_sub(1)
+        };
+        canvas.put_str(
+            rx + 2,
+            2,
+            &format!("CODE LEN : {} digits", self.code_len),
+            Color::White,
+            false,
+        );
+        canvas.put_str(
+            rx + 2,
+            3,
+            &format!("DIGITS   : 1 .. {}", self.max_digit),
+            Color::Cyan,
+            true,
+        );
         canvas.put_str(rx + 2, 4, "REPEATS  : Allowed", Color::White, false);
         canvas.put_str(
             rx + 2,
             5,
-            &format!("ATTEMPTS : {:>2} / {:<2} left", left, self.max_attempts),
+            &format!("ATTEMPTS : {left:>2} / {:<2} left", self.max_attempts),
             if left <= 3 { Color::Red } else { Color::Green },
             true,
         );
         canvas.put_str(
             rx + 2,
             6,
-            &format!("ROUNDS   : {} / {} cracked", self.round - 1, self.rounds_required),
+            &format!(
+                "ROUNDS   : {rounds_cracked} / {} cracked",
+                self.rounds_required
+            ),
             Color::Yellow,
             false,
         );
@@ -314,5 +351,24 @@ mod tests {
         }
         assert_eq!(game.status(), GameStatus::Won);
         assert_eq!(game.score(), game.target_score());
+
+        let mut canvas = Canvas::new(crate::games::CANVAS_WIDTH, crate::games::CANVAS_HEIGHT);
+        game.render(&mut canvas);
+        let row6: String = (0..canvas.width)
+            .map(|x| canvas.get(x, 6).unwrap().ch)
+            .collect();
+        assert!(row6.contains("ROUNDS   : 2 / 2 cracked"));
+    }
+
+    #[test]
+    fn out_of_range_digit_reports_valid_range_and_controls_match_difficulty() {
+        let mut normal = MastermindGame::new(Difficulty::Normal);
+        assert!(normal.controls_hint().starts_with("1-6:"));
+        normal.handle_input(GameInput::Digit(8));
+        assert_eq!(normal.current, Vec::<u8>::new());
+        assert!(normal.status_msg.contains("1-6"));
+
+        let hard = MastermindGame::new(Difficulty::Hard);
+        assert!(hard.controls_hint().starts_with("1-8:"));
     }
 }

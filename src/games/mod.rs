@@ -61,6 +61,12 @@ impl Canvas {
         self.cells.fill(Cell::default());
     }
 
+    pub fn copy_from(&mut self, other: &Canvas) {
+        debug_assert_eq!(self.width, other.width);
+        debug_assert_eq!(self.height, other.height);
+        self.cells.copy_from_slice(&other.cells);
+    }
+
     pub fn set(&mut self, x: usize, y: usize, ch: char, fg: Color, bold: bool) {
         if x < self.width && y < self.height {
             self.cells[y * self.width + x] = Cell { ch, fg, bold };
@@ -80,6 +86,27 @@ impl Canvas {
             return;
         }
         for (i, ch) in s.chars().enumerate() {
+            let cx = x + i;
+            if cx >= self.width {
+                break;
+            }
+            self.set(cx, y, ch, fg, bold);
+        }
+    }
+
+    pub fn put_str_clipped(
+        &mut self,
+        x: usize,
+        y: usize,
+        max_w: usize,
+        s: &str,
+        fg: Color,
+        bold: bool,
+    ) {
+        if y >= self.height || max_w == 0 {
+            return;
+        }
+        for (i, ch) in s.chars().take(max_w).enumerate() {
             let cx = x + i;
             if cx >= self.width {
                 break;
@@ -170,7 +197,7 @@ impl GameKind {
         GameKind::Othello,
     ];
 
-    pub fn slug(&self) -> &'static str {
+    pub fn slug(self) -> &'static str {
         match self {
             Self::Game2048 => "2048",
             Self::Minesweeper => "minesweeper",
@@ -193,7 +220,7 @@ impl GameKind {
         }
     }
 
-    pub fn codename(&self) -> &'static str {
+    pub fn codename(self) -> &'static str {
         match self {
             Self::Game2048 => "MATRIX_MERGE",
             Self::Minesweeper => "SECTOR_SWEEP",
@@ -204,7 +231,7 @@ impl GameKind {
         }
     }
 
-    pub fn description(&self) -> &'static str {
+    pub fn description(self) -> &'static str {
         match self {
             Self::Game2048 => "ASCII 2048 - turn-based tile sliding and merging puzzle",
             Self::Minesweeper => "ASCII Minesweeper - logical minefield deduction with coordinates",

@@ -9,6 +9,7 @@ pub struct Game2048 {
     target_score: u32,
     target_tile: u32,
     moves: u32,
+    last_action: String,
     status: GameStatus,
 }
 
@@ -25,6 +26,7 @@ impl Game2048 {
             target_score,
             target_tile,
             moves: 0,
+            last_action: String::new(),
             status: GameStatus::Playing,
         };
         game.reset();
@@ -142,15 +144,30 @@ impl Game2048 {
             _ => return false,
         }
 
+        let dir_label = match dir {
+            GameInput::Left => "LEFT",
+            GameInput::Right => "RIGHT",
+            GameInput::Up => "UP",
+            GameInput::Down => "DOWN",
+            _ => return false,
+        };
+
         if moved {
-            self.score += gained;
-            self.moves += 1;
+            self.score = self.score.saturating_add(gained);
+            self.moves = self.moves.saturating_add(1);
+            self.last_action = if gained > 0 {
+                format!("{dir_label} (+{gained} pts)")
+            } else {
+                format!("{dir_label} (slid)")
+            };
             self.spawn_tile();
             if self.score >= self.target_score || self.max_tile() >= self.target_tile {
                 self.status = GameStatus::Won;
             } else if !self.has_moves() {
                 self.status = GameStatus::GameOver;
             }
+        } else {
+            self.last_action = format!("{dir_label} (blocked)");
         }
         moved
     }
@@ -248,6 +265,7 @@ impl Game for Game2048 {
         self.board = [[0; 4]; 4];
         self.score = 0;
         self.moves = 0;
+        self.last_action = "READY".to_string();
         self.status = GameStatus::Playing;
         self.spawn_tile();
         self.spawn_tile();
@@ -281,9 +299,9 @@ impl Game for Game2048 {
 
         // Right-side telemetry panel
         let px = 39usize;
-        let py = 2usize;
+        let py = 1usize;
         let pw = 33usize;
-        let ph = 12usize;
+        let ph = 14usize;
         canvas.draw_box(px, py, pw, ph, Color::Cyan);
         canvas.put_str(px + 2, py, "[ MATRIX TELEMETRY ]", Color::Cyan, true);
 
@@ -291,7 +309,7 @@ impl Game for Game2048 {
         canvas.put_str(
             px + 2,
             py + 2,
-            &format!("MAX TILE   : {:>6} / {:<4}", max_tile, self.target_tile),
+            &format!("MAX TILE   : {max_tile:>6} / {:<4}", self.target_tile),
             Color::White,
             false,
         );
@@ -309,20 +327,32 @@ impl Game for Game2048 {
             Color::White,
             false,
         );
+        canvas.put_str_clipped(
+            px + 2,
+            py + 8,
+            29,
+            &format!("LAST       : {}", self.last_action),
+            Color::Yellow,
+            false,
+        );
 
-        let pct = ((self.score as f64 / self.target_score.max(1) as f64).min(1.0) * 100.0) as u32;
+        let pct = if self.status == GameStatus::Won {
+            100usize
+        } else {
+            ((u64::from(self.score) * 100) / u64::from(self.target_score.max(1))).min(100) as usize
+        };
         let bar_w = 20usize;
-        let filled = ((pct as usize) * bar_w) / 100;
+        let filled = (pct * bar_w) / 100;
         let bar = format!(
             "[{}{}] {:>3}%",
             "#".repeat(filled),
             ".".repeat(bar_w - filled),
             pct
         );
-        canvas.put_str(px + 2, py + 8, &bar, Color::Green, true);
+        canvas.put_str(px + 2, py + 10, &bar, Color::Green, true);
         canvas.put_str(
             px + 2,
-            py + 10,
+            py + 12,
             "Combine equal tiles to pass.",
             Color::DarkGrey,
             false,
@@ -349,12 +379,7 @@ mod tests {
     #[test]
     fn detects_game_over_when_no_merges_remain() {
         let mut game = Game2048::new(Difficulty::Normal);
-        game.board = [
-            [2, 4, 2, 4],
-            [4, 2, 4, 2],
-            [2, 4, 2, 4],
-            [4, 2, 4, 2],
-        ];
+        game.board = [[2, 4, 2, 4], [4, 2, 4, 2], [2, 4, 2, 4], [4, 2, 4, 2]];
         assert!(!game.has_moves());
 
         game.board[3][3] = 4;
@@ -364,14 +389,26 @@ mod tests {
     #[test]
     fn wins_when_target_tile_merged() {
         let mut game = Game2048::new(Difficulty::Easy);
-        game.board = [
-            [128, 128, 0, 0],
-            [0, 0, 0, 0],
-            [0, 0, 0, 0],
-            [0, 0, 0, 0],
-        ];
+        game.board = [[128, 128, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
         game.apply_move(GameInput::Left);
         assert_eq!(game.max_tile(), 256);
         assert_eq!(game.status(), GameStatus::Won);
+        assert!(game.last_action.contains("LEFT") && game.last_action.contains("+256"));
+
+        // Progress bar should read 100% on victory even when won via target_tile
+        let mut canvas = Canvas::new(crate::games::CANVAS_WIDTH, crate::games::CANVAS_HEIGHT);
+        game.render(&mut canvas);
+        let row11: String = (0..canvas.width)
+            .map(|x| canvas.get(x, 11).unwrap().ch)
+            .collect();
+        assert!(row11.contains("100%"));
+    }
+
+    #[test]
+    fn reports_blocked_swipe_in_last_action() {
+        let mut game = Game2048::new(Difficulty::Normal);
+        game.board = [[2, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
+        assert!(!game.apply_move(GameInput::Left));
+        assert!(game.last_action.contains("blocked"));
     }
 }

@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use rand::Rng;
 use rand::seq::SliceRandom;
 
@@ -24,6 +26,7 @@ pub struct SudokuGame {
     initial_blanks: usize,
     cursor_x: usize,
     cursor_y: usize,
+    undo_stack: VecDeque<(usize, usize, u8)>,
     score: u32,
     target_score: u32,
     status: GameStatus,
@@ -38,6 +41,7 @@ impl SudokuGame {
             initial_blanks: 0,
             cursor_x: 4,
             cursor_y: 4,
+            undo_stack: VecDeque::new(),
             score: 0,
             target_score: 0,
             status: GameStatus::Playing,
@@ -106,9 +110,46 @@ impl SudokuGame {
             return;
         }
         if digit <= 9 {
+            let prev = self.grid[self.cursor_y][self.cursor_x];
+            if prev == digit {
+                return;
+            }
+            if self.undo_stack.len() >= 512 {
+                self.undo_stack.pop_front();
+            }
+            self.undo_stack
+                .push_back((self.cursor_x, self.cursor_y, prev));
             self.grid[self.cursor_y][self.cursor_x] = digit;
             self.recompute_progress();
         }
+    }
+
+    fn undo(&mut self) {
+        if let Some((x, y, prev)) = self.undo_stack.pop_back() {
+            self.cursor_x = x;
+            self.cursor_y = y;
+            if !self.fixed[y][x] {
+                self.grid[y][x] = prev;
+                self.recompute_progress();
+            }
+        }
+    }
+
+    fn pick_initial_cursor(&self) -> (usize, usize) {
+        let mut best = (4usize, 4usize);
+        let mut best_dist = usize::MAX;
+        for (r, row) in self.fixed.iter().enumerate() {
+            for (c, &is_fixed) in row.iter().enumerate() {
+                if !is_fixed {
+                    let dist = r.abs_diff(4) + c.abs_diff(4);
+                    if dist < best_dist {
+                        best_dist = dist;
+                        best = (c, r);
+                    }
+                }
+            }
+        }
+        best
     }
 }
 
@@ -157,9 +198,8 @@ fn generate_unique_puzzle(target_blanks: usize) -> ([[u8; 9]; 9], [[bool; 9]; 9]
     }
 
     // 3. Carve out cells while preserving a strictly unique solution
-    let mut coords: Vec<(usize, usize)> = (0..9)
-        .flat_map(|r| (0..9).map(move |c| (r, c)))
-        .collect();
+    let mut coords: Vec<(usize, usize)> =
+        (0..9).flat_map(|r| (0..9).map(move |c| (r, c))).collect();
     coords.shuffle(&mut rng);
 
     let mut removed = 0usize;
@@ -201,7 +241,14 @@ fn count_solutions(board: &mut [[u8; 9]; 9], limit: u32) -> u32 {
         }
     }
     let mut found = 0u32;
-    solve_rec(board, &mut row_mask, &mut col_mask, &mut box_mask, &mut found, limit);
+    solve_rec(
+        board,
+        &mut row_mask,
+        &mut col_mask,
+        &mut box_mask,
+        &mut found,
+        limit,
+    );
     found
 }
 
@@ -311,7 +358,8 @@ impl Game for SudokuGame {
             GameInput::Left => self.cursor_x = self.cursor_x.saturating_sub(1),
             GameInput::Right => self.cursor_x = (self.cursor_x + 1).min(8),
             GameInput::Digit(d) => self.place_digit(d),
-            GameInput::Backspace | GameInput::Undo => self.place_digit(0),
+            GameInput::Backspace => self.place_digit(0),
+            GameInput::Undo => self.undo(),
             GameInput::Restart => {
                 // Clear user entries on current puzzle
                 for r in 0..9 {
@@ -321,6 +369,7 @@ impl Game for SudokuGame {
                         }
                     }
                 }
+                self.undo_stack.clear();
                 self.recompute_progress();
             }
             _ => {}
@@ -337,8 +386,10 @@ impl Game for SudokuGame {
         self.grid = board;
         self.fixed = fixed;
         self.initial_blanks = actual_blanks;
-        self.cursor_x = 4;
-        self.cursor_y = 4;
+        let (cx, cy) = self.pick_initial_cursor();
+        self.cursor_x = cx;
+        self.cursor_y = cy;
+        self.undo_stack.clear();
         self.score = 0;
         self.target_score = (actual_blanks as u32) * 10;
         self.status = GameStatus::Playing;
@@ -357,7 +408,11 @@ impl Game for SudokuGame {
                 x,
                 0,
                 char::from(b'A' + c as u8),
-                if is_cur { Color::Yellow } else { Color::DarkGrey },
+                if is_cur {
+                    Color::Yellow
+                } else {
+                    Color::DarkGrey
+                },
                 is_cur,
             );
         }
@@ -374,7 +429,11 @@ impl Game for SudokuGame {
                 2,
                 row_y,
                 char::from(b'1' + r as u8),
-                if is_cur_row { Color::Yellow } else { Color::DarkGrey },
+                if is_cur_row {
+                    Color::Yellow
+                } else {
+                    Color::DarkGrey
+                },
                 is_cur_row,
             );
 
@@ -413,10 +472,10 @@ impl Game for SudokuGame {
         }
         canvas.put_str(gx, row_y, divider, Color::Cyan, false);
 
-        // Right telemetry box: x=39, y=1, w=35, h=13
+        // Right telemetry box: x=39, y=1, w=36, h=13
         let px = 39usize;
         let py = 1usize;
-        canvas.draw_box(px, py, 35, 13, Color::DarkGrey);
+        canvas.draw_box(px, py, 36, 13, Color::DarkGrey);
         canvas.put_str(px + 2, py, "[ LOGIC MATRIX (9x9) ]", Color::White, true);
 
         let (empty, conflicts, _) = self.count_stats();
@@ -437,23 +496,57 @@ impl Game for SudokuGame {
         canvas.put_str(
             px + 2,
             py + 3,
-            &format!("EMPTY     : {:>2} / {:<2} cells", empty, self.initial_blanks),
+            &format!("EMPTY     : {empty:>2} / {:<2} cells", self.initial_blanks),
             Color::White,
             false,
         );
         canvas.put_str(
             px + 2,
             py + 4,
-            &format!("CONFLICTS : {:>2}", conflicts),
-            if conflicts > 0 { Color::Red } else { Color::Green },
+            &format!("CONFLICTS : {conflicts:>2}"),
+            if conflicts > 0 {
+                Color::Red
+            } else {
+                Color::Green
+            },
             conflicts > 0,
         );
 
-        canvas.put_str(px + 2, py + 6, "---------- RULES ----------", Color::DarkGrey, false);
-        canvas.put_str(px + 2, py + 7, "Each row, column, and 3x3 box", Color::White, false);
-        canvas.put_str(px + 2, py + 8, "must contain digits 1 to 9 once.", Color::White, false);
-        canvas.put_str(px + 2, py + 10, "White: Fixed  Green: Entry", Color::DarkGrey, false);
-        canvas.put_str(px + 2, py + 11, "Red  : Duplicate conflict", Color::Red, false);
+        canvas.put_str(
+            px + 2,
+            py + 6,
+            "---------- RULES ----------",
+            Color::DarkGrey,
+            false,
+        );
+        canvas.put_str(
+            px + 2,
+            py + 7,
+            "Each row, column, and 3x3 box",
+            Color::White,
+            false,
+        );
+        canvas.put_str(
+            px + 2,
+            py + 8,
+            "must contain digits 1 to 9 once.",
+            Color::White,
+            false,
+        );
+        canvas.put_str(
+            px + 2,
+            py + 10,
+            "White: Fixed  Green: Entry",
+            Color::DarkGrey,
+            false,
+        );
+        canvas.put_str(
+            px + 2,
+            py + 11,
+            "Red  : Duplicate conflict",
+            Color::Red,
+            false,
+        );
     }
 
     fn extra_status(&self) -> String {
@@ -471,6 +564,29 @@ mod tests {
         let (mut board, _, blanks) = generate_unique_puzzle(38);
         assert!(blanks >= 30);
         assert_eq!(count_solutions(&mut board, 2), 1);
+
+        let (mut hard_board, _, hard_blanks) = generate_unique_puzzle(48);
+        assert!(hard_blanks >= 40);
+        assert_eq!(count_solutions(&mut hard_board, 2), 1);
+    }
+
+    #[test]
+    fn starts_cursor_on_editable_cell_and_supports_undo() {
+        let mut game = SudokuGame::new(Difficulty::Normal);
+        assert!(!game.fixed[game.cursor_y][game.cursor_x]);
+
+        let (cx, cy) = (game.cursor_x, game.cursor_y);
+        game.handle_input(GameInput::Digit(7));
+        assert_eq!(game.grid[cy][cx], 7);
+
+        game.handle_input(GameInput::Backspace);
+        assert_eq!(game.grid[cy][cx], 0);
+
+        // Undo restores the 7, then restores 0
+        game.handle_input(GameInput::Undo);
+        assert_eq!(game.grid[cy][cx], 7);
+        game.handle_input(GameInput::Undo);
+        assert_eq!(game.grid[cy][cx], 0);
     }
 
     #[test]

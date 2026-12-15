@@ -81,53 +81,67 @@ impl OthelloGame {
         if flips.is_empty() {
             self.last_event = format!(
                 "{}{} is not a legal capture (*).",
-                char::from(b'A' + self.cursor_x as u8),
-                self.cursor_y + 1
+                coord_label(self.cursor_x, self.cursor_y).0,
+                coord_label(self.cursor_x, self.cursor_y).1
             );
             return;
         }
 
-        apply_move(&mut self.board, self.cursor_x, self.cursor_y, Disc::Player, &flips);
-        self.last_event = format!(
-            "You played {}{} (+{} flipped).",
-            char::from(b'A' + self.cursor_x as u8),
-            self.cursor_y + 1,
-            flips.len()
+        let (px_ch, py_num) = coord_label(self.cursor_x, self.cursor_y);
+        let player_flips = flips.len();
+        apply_move(
+            &mut self.board,
+            self.cursor_x,
+            self.cursor_y,
+            Disc::Player,
+            flips.as_slice(),
         );
+
+        let mut cpu_log: Vec<String> = Vec::new();
+        let mut cpu_passed = false;
+        let mut player_passed = false;
 
         // Let CPU move (loop if Player has no legal moves after CPU plays)
         loop {
             let cpu_moves = legal_moves(&self.board, Disc::Cpu);
-            if !cpu_moves.is_empty() {
-                let (cx, cy) = choose_cpu_move(&self.board, &cpu_moves, self.difficulty);
-                let cflips = flips_for_move(&self.board, cx, cy, Disc::Cpu);
-                apply_move(&mut self.board, cx, cy, Disc::Cpu, &cflips);
-                self.last_event = format!(
-                    "CPU played {}{} (flipped {}).",
-                    char::from(b'A' + cx as u8),
-                    cy + 1,
-                    cflips.len()
-                );
-            } else {
-                let player_moves = legal_moves(&self.board, Disc::Player);
-                if player_moves.is_empty() {
+            if cpu_moves.is_empty() {
+                if !has_legal_move(&self.board, Disc::Player) {
                     self.finish_match();
                     return;
                 }
-                self.last_event = "CPU had no moves - your turn!".to_string();
+                cpu_passed = true;
                 break;
             }
 
-            let player_moves = legal_moves(&self.board, Disc::Player);
-            if !player_moves.is_empty() {
+            let (cx, cy) = choose_cpu_move(&self.board, &cpu_moves, self.difficulty);
+            let cflips = flips_for_move(&self.board, cx, cy, Disc::Cpu);
+            let ccount = cflips.len();
+            apply_move(&mut self.board, cx, cy, Disc::Cpu, cflips.as_slice());
+            let (cx_ch, cy_num) = coord_label(cx, cy);
+            cpu_log.push(format!("{cx_ch}{cy_num}(+{ccount})"));
+
+            if has_legal_move(&self.board, Disc::Player) {
                 break;
             }
-            if legal_moves(&self.board, Disc::Cpu).is_empty() {
+            if !has_legal_move(&self.board, Disc::Cpu) {
                 self.finish_match();
                 return;
             }
-            self.last_event = "No legal moves - turn passed to CPU.".to_string();
+            player_passed = true;
         }
+
+        self.last_event = if cpu_passed {
+            format!("You: {px_ch}{py_num} (+{player_flips}) | CPU had no moves - your turn!")
+        } else if player_passed {
+            format!(
+                "You: {px_ch}{py_num} (+{player_flips}) | Pass! CPU: {}",
+                cpu_log.join(", ")
+            )
+        } else if let Some(first) = cpu_log.first() {
+            format!("You: {px_ch}{py_num} (+{player_flips}) | CPU: {first}")
+        } else {
+            format!("You: {px_ch}{py_num} (+{player_flips})")
+        };
 
         let (player_cnt, _) = self.counts();
         self.score = player_cnt * 10;
@@ -135,13 +149,62 @@ impl OthelloGame {
 
     fn finish_match(&mut self) {
         let (player_cnt, cpu_cnt) = self.counts();
-        if player_cnt > cpu_cnt {
-            self.score = (player_cnt * 10).max(self.target_score);
-            self.status = GameStatus::Won;
-        } else {
-            self.score = player_cnt * 10;
-            self.status = GameStatus::GameOver;
+        match player_cnt.cmp(&cpu_cnt) {
+            std::cmp::Ordering::Greater => {
+                self.score = (player_cnt * 10).max(self.target_score);
+                self.status = GameStatus::Won;
+                self.last_event =
+                    format!("Match complete! YOU {player_cnt} - CPU {cpu_cnt} (Majority achieved)");
+            }
+            std::cmp::Ordering::Equal => {
+                self.score = player_cnt * 10;
+                self.status = GameStatus::GameOver;
+                self.last_event =
+                    format!("Draw ({player_cnt}-{cpu_cnt}) - Gateway requires strict majority.");
+            }
+            std::cmp::Ordering::Less => {
+                self.score = player_cnt * 10;
+                self.status = GameStatus::GameOver;
+                self.last_event = format!("Match lost: YOU {player_cnt} - CPU {cpu_cnt}.");
+            }
         }
+    }
+}
+
+fn coord_label(x: usize, y: usize) -> (char, usize) {
+    (char::from(b'A' + x as u8), y + 1)
+}
+
+struct FlipList {
+    coords: [(usize, usize); 24],
+    len: usize,
+}
+
+impl FlipList {
+    fn new() -> Self {
+        Self {
+            coords: [(0, 0); 24],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, coord: (usize, usize)) {
+        if self.len < self.coords.len() {
+            self.coords[self.len] = coord;
+            self.len += 1;
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn as_slice(&self) -> &[(usize, usize)] {
+        &self.coords[..self.len]
     }
 }
 
@@ -160,27 +223,77 @@ fn count_discs(board: &[[Disc; SIZE]; SIZE]) -> (u32, u32) {
     (p, c)
 }
 
-fn flips_for_move(
-    board: &[[Disc; SIZE]; SIZE],
-    x: usize,
-    y: usize,
-    who: Disc,
-) -> Vec<(usize, usize)> {
+fn has_any_flip(board: &[[Disc; SIZE]; SIZE], x: usize, y: usize, who: Disc) -> bool {
     if board[y][x] != Disc::Empty {
-        return Vec::new();
+        return false;
     }
     let opp = who.opponent();
-    let mut all_flips = Vec::new();
     for (dx, dy) in DIRS {
-        let mut line = Vec::new();
+        let mut nx = x as i32 + dx;
+        let mut ny = y as i32 + dy;
+        let mut seen_opp = false;
+        while (0..SIZE as i32).contains(&nx) && (0..SIZE as i32).contains(&ny) {
+            let cell = board[ny as usize][nx as usize];
+            if cell == opp {
+                seen_opp = true;
+            } else if cell == who {
+                if seen_opp {
+                    return true;
+                }
+                break;
+            } else {
+                break;
+            }
+            nx += dx;
+            ny += dy;
+        }
+    }
+    false
+}
+
+fn has_legal_move(board: &[[Disc; SIZE]; SIZE], who: Disc) -> bool {
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            if has_any_flip(board, x, y, who) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn count_legal_moves(board: &[[Disc; SIZE]; SIZE], who: Disc) -> i32 {
+    let mut count = 0i32;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            if has_any_flip(board, x, y, who) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn flips_for_move(board: &[[Disc; SIZE]; SIZE], x: usize, y: usize, who: Disc) -> FlipList {
+    let mut all_flips = FlipList::new();
+    if board[y][x] != Disc::Empty {
+        return all_flips;
+    }
+    let opp = who.opponent();
+    let mut line = [(0usize, 0usize); SIZE];
+    for (dx, dy) in DIRS {
+        let mut line_len = 0usize;
         let mut nx = x as i32 + dx;
         let mut ny = y as i32 + dy;
         while (0..SIZE as i32).contains(&nx) && (0..SIZE as i32).contains(&ny) {
             let cell = board[ny as usize][nx as usize];
             if cell == opp {
-                line.push((nx as usize, ny as usize));
+                line[line_len] = (nx as usize, ny as usize);
+                line_len += 1;
             } else if cell == who {
-                all_flips.extend(line);
+                for &pos in &line[..line_len] {
+                    all_flips.push(pos);
+                }
                 break;
             } else {
                 break;
@@ -193,10 +306,10 @@ fn flips_for_move(
 }
 
 fn legal_moves(board: &[[Disc; SIZE]; SIZE], who: Disc) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(16);
     for y in 0..SIZE {
         for x in 0..SIZE {
-            if !flips_for_move(board, x, y, who).is_empty() {
+            if has_any_flip(board, x, y, who) {
                 out.push((x, y));
             }
         }
@@ -218,6 +331,20 @@ fn apply_move(
 }
 
 fn evaluate_board(board: &[[Disc; SIZE]; SIZE]) -> i32 {
+    let (player_cnt, cpu_cnt) = count_discs(board);
+    if player_cnt == 0 {
+        return 10_000;
+    }
+    if cpu_cnt == 0 {
+        return -10_000;
+    }
+
+    let empty = (SIZE * SIZE) as u32 - player_cnt - cpu_cnt;
+    let disc_diff = cpu_cnt as i32 - player_cnt as i32;
+    if empty == 0 {
+        return disc_diff * 500;
+    }
+
     let mut score = 0i32;
     for (y, row) in board.iter().enumerate() {
         for (x, &cell) in row.iter().enumerate() {
@@ -228,9 +355,10 @@ fn evaluate_board(board: &[[Disc; SIZE]; SIZE]) -> i32 {
             }
         }
     }
-    let cpu_mob = legal_moves(board, Disc::Cpu).len() as i32;
-    let player_mob = legal_moves(board, Disc::Player).len() as i32;
-    score + (cpu_mob - player_mob) * 4
+    let cpu_mob = count_legal_moves(board, Disc::Cpu);
+    let player_mob = count_legal_moves(board, Disc::Player);
+    let endgame_bonus = if empty <= 10 { disc_diff * 12 } else { 0 };
+    score + (cpu_mob - player_mob) * 4 + endgame_bonus
 }
 
 fn choose_cpu_move(
@@ -238,18 +366,18 @@ fn choose_cpu_move(
     moves: &[(usize, usize)],
     difficulty: Difficulty,
 ) -> (usize, usize) {
+    let mut rng = rand::thread_rng();
     if difficulty == Difficulty::Easy {
-        let mut rng = rand::thread_rng();
         return *moves.choose(&mut rng).unwrap_or(&moves[0]);
     }
 
-    let mut best_move = moves[0];
+    let mut best_moves = Vec::with_capacity(moves.len());
     let mut best_score = i32::MIN;
 
     for &(mx, my) in moves {
         let mut next = *board;
         let flips = flips_for_move(&next, mx, my, Disc::Cpu);
-        apply_move(&mut next, mx, my, Disc::Cpu, &flips);
+        apply_move(&mut next, mx, my, Disc::Cpu, flips.as_slice());
 
         let val = if difficulty == Difficulty::Hard {
             // 2-ply minimax: assume player picks their strongest reply
@@ -262,7 +390,7 @@ fn choose_cpu_move(
                     .map(|(px, py)| {
                         let mut after = next;
                         let pflips = flips_for_move(&after, px, py, Disc::Player);
-                        apply_move(&mut after, px, py, Disc::Player, &pflips);
+                        apply_move(&mut after, px, py, Disc::Player, pflips.as_slice());
                         evaluate_board(&after)
                     })
                     .min()
@@ -274,10 +402,14 @@ fn choose_cpu_move(
 
         if val > best_score {
             best_score = val;
-            best_move = (mx, my);
+            best_moves.clear();
+            best_moves.push((mx, my));
+        } else if val == best_score {
+            best_moves.push((mx, my));
         }
     }
-    best_move
+
+    *best_moves.choose(&mut rng).unwrap_or(&moves[0])
 }
 
 impl Game for OthelloGame {
@@ -347,7 +479,11 @@ impl Game for OthelloGame {
                 bx + 2 + c * 3,
                 1,
                 char::from(b'A' + c as u8),
-                if is_cur { Color::Yellow } else { Color::DarkGrey },
+                if is_cur {
+                    Color::Yellow
+                } else {
+                    Color::DarkGrey
+                },
                 is_cur,
             );
         }
@@ -361,7 +497,11 @@ impl Game for OthelloGame {
                 bx - 2,
                 by + 1 + r,
                 char::from(b'1' + r as u8),
-                if is_cur_row { Color::Yellow } else { Color::DarkGrey },
+                if is_cur_row {
+                    Color::Yellow
+                } else {
+                    Color::DarkGrey
+                },
                 is_cur_row,
             );
             for c in 0..SIZE {
@@ -389,21 +529,43 @@ impl Game for OthelloGame {
             }
         }
 
-        canvas.put_str(3, 13, &self.last_event, Color::White, false);
-
-        // Right telemetry box: x=36, y=1, w=38, h=13
+        // Right telemetry box: x=36, y=1, w=38, h=13 (occupies rows 1..=13)
         let px = 36usize;
         let py = 1usize;
         canvas.draw_box(px, py, 38, 13, Color::DarkGrey);
-        canvas.put_str(px + 2, py, "[ BOARD CONTROL (OTHELLO) ]", Color::White, true);
+        canvas.put_str(
+            px + 2,
+            py,
+            "[ BOARD CONTROL (OTHELLO) ]",
+            Color::White,
+            true,
+        );
 
         let (p_cnt, c_cnt) = self.counts();
         let cur_valid = valid.contains(&(self.cursor_x, self.cursor_y));
         let col_ch = char::from(b'A' + self.cursor_x as u8);
 
-        canvas.put_str(px + 2, py + 2, &format!("YOU (@)   : {:>2} discs", p_cnt), Color::Green, true);
-        canvas.put_str(px + 2, py + 3, &format!("CPU (O)   : {:>2} discs", c_cnt), Color::Red, true);
-        canvas.put_str(px + 2, py + 4, &format!("MOVES (*) : {:>2} legal", valid.len()), Color::Yellow, false);
+        canvas.put_str(
+            px + 2,
+            py + 2,
+            &format!("YOU (@)   : {p_cnt:>2} discs"),
+            Color::Green,
+            true,
+        );
+        canvas.put_str(
+            px + 2,
+            py + 3,
+            &format!("CPU (O)   : {c_cnt:>2} discs"),
+            Color::Red,
+            true,
+        );
+        canvas.put_str(
+            px + 2,
+            py + 4,
+            &format!("MOVES (*) : {:>2} legal", valid.len()),
+            Color::Yellow,
+            false,
+        );
         canvas.put_str(
             px + 2,
             py + 5,
@@ -416,11 +578,32 @@ impl Game for OthelloGame {
             false,
         );
 
-        canvas.put_str(px + 2, py + 7, "---------- LEGEND ----------", Color::DarkGrey, false);
+        canvas.put_str(
+            px + 2,
+            py + 7,
+            "---------- LEGEND ----------",
+            Color::DarkGrey,
+            false,
+        );
         canvas.put_str(px + 2, py + 8, "@  Operator disc (You)", Color::Green, true);
         canvas.put_str(px + 2, py + 9, "O  Gateway AI disc", Color::Red, true);
-        canvas.put_str(px + 2, py + 10, "*  Valid capture square", Color::Yellow, true);
-        canvas.put_str(px + 2, py + 11, "Outflank O to flip them to @.", Color::DarkGrey, false);
+        canvas.put_str(
+            px + 2,
+            py + 10,
+            "*  Valid capture square",
+            Color::Yellow,
+            true,
+        );
+        canvas.put_str(
+            px + 2,
+            py + 11,
+            "Outflank O to flip them to @.",
+            Color::DarkGrey,
+            false,
+        );
+
+        // Event banner on row 14 (completely below both board and telemetry box)
+        canvas.put_str_clipped(3, 14, 70, &self.last_event, Color::White, false);
     }
 
     fn extra_status(&self) -> String {
@@ -449,5 +632,35 @@ mod tests {
         let (p, c) = game.counts();
         assert_eq!(p + c, 6);
         assert!(p >= 2 && c >= 2);
+        assert!(game.last_event.contains("You: C4"));
+        assert!(game.last_event.contains("CPU:"));
+    }
+
+    #[test]
+    fn event_banner_does_not_collide_with_telemetry_box() {
+        let game = OthelloGame::new(Difficulty::Normal);
+        let mut canvas = Canvas::new(crate::games::CANVAS_WIDTH, crate::games::CANVAS_HEIGHT);
+        game.render(&mut canvas);
+
+        let row13: String = (0..canvas.width)
+            .map(|x| canvas.get(x, 13).unwrap().ch)
+            .collect();
+        let row14: String = (0..canvas.width)
+            .map(|x| canvas.get(x, 14).unwrap().ch)
+            .collect();
+
+        assert!(row13.contains("+------------------------------------+"));
+        assert!(row14.contains("Select a '*' cell and press Space/Enter."));
+    }
+
+    #[test]
+    fn evaluate_board_scores_wipeout_and_endgame_decisively() {
+        let mut cpu_wipeout = [[Disc::Empty; SIZE]; SIZE];
+        cpu_wipeout[0][0] = Disc::Cpu;
+        assert_eq!(evaluate_board(&cpu_wipeout), 10_000);
+
+        let mut player_wipeout = [[Disc::Empty; SIZE]; SIZE];
+        player_wipeout[0][0] = Disc::Player;
+        assert_eq!(evaluate_board(&player_wipeout), -10_000);
     }
 }

@@ -8,8 +8,8 @@ use serde::Deserialize;
 #[derive(Debug, Parser)]
 #[command(name = "funwall", version, about)]
 pub struct Cli {
-    /// Command to execute after verification (login-shell compatibility; falls back to SSH_ORIGINAL_COMMAND).
-    #[arg(short = 'c', value_name = "COMMAND")]
+    /// Command to execute after verification (login-shell compatibility; falls back to `SSH_ORIGINAL_COMMAND`).
+    #[arg(short = 'c', value_name = "COMMAND", allow_hyphen_values = true)]
     pub command: Option<String>,
 
     /// Login shell flag accepted for compatibility when configured in /etc/passwd.
@@ -160,5 +160,11 @@ mod tests {
     fn endless_can_be_explicitly_disabled_on_cli() {
         let cli = Cli::parse_from(["funwall", "--endless=false"]);
         assert_eq!(cli.endless, Some(false));
+    }
+
+    #[test]
+    fn command_flag_accepts_leading_hyphen_values() {
+        let cli = Cli::parse_from(["funwall", "-c", "-echo hello"]);
+        assert_eq!(cli.command.as_deref(), Some("-echo hello"));
     }
 }

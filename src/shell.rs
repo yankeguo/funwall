@@ -17,15 +17,17 @@ pub fn effective_command(cli_command: Option<&str>) -> Option<String> {
 /// Resolve the real shell executable, carefully avoiding infinite self-exec
 /// when `funwall` itself is configured as the user's login shell.
 pub fn resolve_shell(explicit: Option<&Path>) -> io::Result<PathBuf> {
-    let self_exe = env::current_exe().ok().and_then(|p| fs::canonicalize(p).ok());
+    let self_id = env::current_exe().ok().map(|p| FileIdentity::from_path(&p));
 
-    let is_valid_shell = |candidate: &Path| -> bool {
-        if !candidate.is_file() {
+    let is_valid_shell = |candidate: &Path, require_abs: bool| -> bool {
+        if require_abs && !candidate.is_absolute() {
             return false;
         }
-        if let Some(ref me) = self_exe
-            && let Ok(canon) = fs::canonicalize(candidate)
-            && &canon == me
+        if !is_executable_file(candidate) {
+            return false;
+        }
+        if let Some(ref me) = self_id
+            && me.matches_path(candidate)
         {
             return false;
         }
@@ -33,13 +35,13 @@ pub fn resolve_shell(explicit: Option<&Path>) -> io::Result<PathBuf> {
     };
 
     if let Some(path) = explicit {
-        if is_valid_shell(path) {
+        if is_valid_shell(path, false) {
             return Ok(path.to_path_buf());
         }
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "configured shell '{}' does not exist or points to funwall itself",
+                "configured shell '{}' does not exist, is not executable, or points to funwall itself",
                 path.display()
             ),
         ));
@@ -47,13 +49,13 @@ pub fn resolve_shell(explicit: Option<&Path>) -> io::Result<PathBuf> {
 
     if let Ok(env_shell) = env::var("SHELL") {
         let p = PathBuf::from(&env_shell);
-        if is_valid_shell(&p) {
+        if is_valid_shell(&p, true) {
             return Ok(p);
         }
     }
 
     if let Some(passwd_shell) = lookup_passwd_shell()
-        && is_valid_shell(&passwd_shell)
+        && is_valid_shell(&passwd_shell, true)
     {
         return Ok(passwd_shell);
     }
@@ -71,7 +73,7 @@ pub fn resolve_shell(explicit: Option<&Path>) -> io::Result<PathBuf> {
 
     for fb in fallbacks {
         let p = PathBuf::from(fb);
-        if is_valid_shell(&p) {
+        if is_valid_shell(&p, true) {
             return Ok(p);
         }
     }
@@ -82,19 +84,82 @@ pub fn resolve_shell(explicit: Option<&Path>) -> io::Result<PathBuf> {
     ))
 }
 
+struct FileIdentity {
+    canonical: Option<PathBuf>,
+    #[cfg(unix)]
+    dev_ino: Option<(u64, u64)>,
+}
+
+impl FileIdentity {
+    fn from_path(path: &Path) -> Self {
+        let canonical = fs::canonicalize(path).ok();
+        #[cfg(unix)]
+        let dev_ino = {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+        };
+        Self {
+            canonical,
+            #[cfg(unix)]
+            dev_ino,
+        }
+    }
+
+    fn matches_path(&self, other: &Path) -> bool {
+        if let Some(ref canon) = self.canonical
+            && let Ok(other_canon) = fs::canonicalize(other)
+            && &other_canon == canon
+        {
+            return true;
+        }
+        #[cfg(unix)]
+        if let Some(id) = self.dev_ino {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = fs::metadata(other)
+                && (meta.dev(), meta.ino()) == id
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
+}
+
 fn lookup_passwd_shell() -> Option<PathBuf> {
     let username = env::var("USER")
-        .or_else(|_| env::var("LOGNAME"))
-        .ok()?;
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| env::var("LOGNAME").ok().filter(|s| !s.trim().is_empty()))?;
     let content = fs::read_to_string("/etc/passwd").ok()?;
+    parse_passwd_shell(&content, &username)
+}
+
+fn parse_passwd_shell(content: &str, username: &str) -> Option<PathBuf> {
     for line in content.lines() {
-        let mut fields = line.split(':');
-        let user = fields.next()?;
-        if user == username {
-            let shell = fields.nth(5)?;
-            if !shell.is_empty() {
-                return Some(PathBuf::from(shell));
-            }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut fields = trimmed.split(':');
+        let Some(user) = fields.next() else {
+            continue;
+        };
+        if user == username
+            && let Some(shell) = fields.nth(5)
+            && !shell.is_empty()
+        {
+            return Some(PathBuf::from(shell));
         }
     }
     None
@@ -115,10 +180,7 @@ pub fn exec_shell(shell: &Path, command: Option<&str>) -> io::Error {
         proc.arg("-c").arg(cmd);
     } else {
         // Standard UNIX login shell convention: argv[0] starts with '-'.
-        let basename = shell
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("sh");
+        let basename = shell.file_name().and_then(|n| n.to_str()).unwrap_or("sh");
         proc.arg0(format!("-{basename}"));
     }
 
@@ -151,5 +213,38 @@ mod tests {
     fn rejects_nonexistent_explicit_shell() {
         let err = resolve_shell(Some(Path::new("/definitely/not/a/shell")));
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn rejects_self_executable_as_shell() {
+        let me = env::current_exe().unwrap();
+        assert!(resolve_shell(Some(&me)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_non_executable_file_as_shell() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = env::temp_dir().join(format!("funwall-nonexec-{}", std::process::id()));
+        fs::write(&path, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let res = resolve_shell(Some(&path));
+        let _ = fs::remove_file(&path);
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn parses_passwd_skipping_comments_and_malformed_lines() {
+        let sample = "\
+# comment line
+
+broken_line_without_colons
+ops:x:1000:1000:Operator:/home/ops:/bin/bash
+";
+        assert_eq!(
+            parse_passwd_shell(sample, "ops"),
+            Some(PathBuf::from("/bin/bash"))
+        );
+        assert_eq!(parse_passwd_shell(sample, "missing"), None);
     }
 }

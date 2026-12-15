@@ -69,6 +69,7 @@ impl MinesweeperGame {
         }
         let mut rng = rand::thread_rng();
         candidates.shuffle(&mut rng);
+        debug_assert!(self.mine_count <= candidates.len());
         for &(c, r) in candidates.iter().take(self.mine_count) {
             self.grid[r][c].mine = true;
         }
@@ -84,7 +85,7 @@ impl MinesweeperGame {
                     continue;
                 }
                 let mut count = 0u8;
-                for (nx, ny) in neighbors(c, r) {
+                for &(nx, ny) in neighbors(c, r).as_slice() {
                     if self.grid[ny][nx].mine {
                         count += 1;
                     }
@@ -107,12 +108,14 @@ impl MinesweeperGame {
         // Chord reveal on an already-revealed numbered tile
         if tile.revealed {
             if tile.adjacent > 0 {
-                let adj_flags = neighbors(x, y)
-                    .into_iter()
-                    .filter(|&(nx, ny)| self.grid[ny][nx].flagged)
+                let adj = neighbors(x, y);
+                let adj_flags = adj
+                    .as_slice()
+                    .iter()
+                    .filter(|&&(nx, ny)| self.grid[ny][nx].flagged)
                     .count() as u8;
                 if adj_flags == tile.adjacent {
-                    for (nx, ny) in neighbors(x, y) {
+                    for &(nx, ny) in adj.as_slice() {
                         if !self.grid[ny][nx].revealed && !self.grid[ny][nx].flagged {
                             self.reveal_single_or_flood(nx, ny);
                             if self.status != GameStatus::Playing {
@@ -148,7 +151,7 @@ impl MinesweeperGame {
             self.score = (self.revealed_safe as u32) * 10;
 
             if self.grid[cy][cx].adjacent == 0 {
-                for (nx, ny) in neighbors(cx, cy) {
+                for &(nx, ny) in neighbors(cx, cy).as_slice() {
                     if !self.grid[ny][nx].revealed && !self.grid[ny][nx].flagged {
                         queue.push_back((nx, ny));
                     }
@@ -177,8 +180,20 @@ impl MinesweeperGame {
     }
 }
 
-fn neighbors(x: usize, y: usize) -> Vec<(usize, usize)> {
-    let mut out = Vec::with_capacity(8);
+struct NeighborList {
+    coords: [(usize, usize); 8],
+    len: usize,
+}
+
+impl NeighborList {
+    fn as_slice(&self) -> &[(usize, usize)] {
+        &self.coords[..self.len]
+    }
+}
+
+fn neighbors(x: usize, y: usize) -> NeighborList {
+    let mut coords = [(0usize, 0usize); 8];
+    let mut len = 0usize;
     for dy in -1i32..=1 {
         for dx in -1i32..=1 {
             if dx == 0 && dy == 0 {
@@ -187,11 +202,12 @@ fn neighbors(x: usize, y: usize) -> Vec<(usize, usize)> {
             let nx = x as i32 + dx;
             let ny = y as i32 + dy;
             if nx >= 0 && nx < COLS as i32 && ny >= 0 && ny < ROWS as i32 {
-                out.push((nx as usize, ny as usize));
+                coords[len] = (nx as usize, ny as usize);
+                len += 1;
             }
         }
     }
-    out
+    NeighborList { coords, len }
 }
 
 fn number_color(n: u8) -> Color {
@@ -275,7 +291,11 @@ impl Game for MinesweeperGame {
                 bx + 2 + c * 3,
                 0,
                 label,
-                if is_cur_col { Color::Yellow } else { Color::DarkGrey },
+                if is_cur_col {
+                    Color::Yellow
+                } else {
+                    Color::DarkGrey
+                },
                 is_cur_col,
             );
         }
@@ -289,7 +309,11 @@ impl Game for MinesweeperGame {
                 0,
                 by + 1 + r,
                 &format!("{:>2}", r + 1),
-                if is_cur_row { Color::Yellow } else { Color::DarkGrey },
+                if is_cur_row {
+                    Color::Yellow
+                } else {
+                    Color::DarkGrey
+                },
                 is_cur_row,
             );
             for c in 0..COLS {
@@ -301,9 +325,15 @@ impl Game for MinesweeperGame {
                 let (ch, fg, bold) = if self.status == GameStatus::GameOver && tile.mine {
                     if self.hit_mine == Some((c, r)) {
                         ('X', Color::Red, true)
+                    } else if tile.flagged {
+                        ('F', Color::Green, true)
                     } else {
                         ('*', Color::Red, false)
                     }
+                } else if self.status == GameStatus::GameOver && tile.flagged && !tile.mine {
+                    ('x', Color::Magenta, true)
+                } else if self.status == GameStatus::Won && tile.mine {
+                    ('F', Color::Green, true)
                 } else if tile.revealed {
                     if tile.adjacent == 0 {
                         ('.', Color::DarkGrey, false)
@@ -343,9 +373,27 @@ impl Game for MinesweeperGame {
         let mines_est = (self.mine_count as i32) - (self.flags_placed as i32);
         let col_char = char::from(b'A' + self.cursor_x as u8);
 
-        canvas.put_str(px + 2, py + 2, &format!("MINES  : {:>4}", mines_est), Color::Red, true);
-        canvas.put_str(px + 2, py + 3, &format!("FLAGS  : {:>4}", self.flags_placed), Color::Yellow, false);
-        canvas.put_str(px + 2, py + 4, &format!("SAFE   : {:>4}", remaining_safe), Color::Green, false);
+        canvas.put_str(
+            px + 2,
+            py + 2,
+            &format!("MINES  : {mines_est:>4}"),
+            Color::Red,
+            true,
+        );
+        canvas.put_str(
+            px + 2,
+            py + 3,
+            &format!("FLAGS  : {:>4}", self.flags_placed),
+            Color::Yellow,
+            false,
+        );
+        canvas.put_str(
+            px + 2,
+            py + 4,
+            &format!("SAFE   : {remaining_safe:>4}"),
+            Color::Green,
+            false,
+        );
         canvas.put_str(
             px + 2,
             py + 5,
@@ -359,7 +407,13 @@ impl Game for MinesweeperGame {
         canvas.put_str(px + 2, py + 9, "F  Flagged mine", Color::Yellow, false);
         canvas.put_str(px + 2, py + 10, ".  Safe clear", Color::DarkGrey, false);
         canvas.put_str(px + 2, py + 11, "1-8 Adjacent", Color::Cyan, false);
-        canvas.put_str(px + 2, py + 12, "Chord on # OK", Color::DarkGrey, false);
+        canvas.put_str(
+            px + 2,
+            py + 12,
+            "Space on 1-8:Chord",
+            Color::DarkGrey,
+            false,
+        );
     }
 
     fn extra_status(&self) -> String {
@@ -414,5 +468,55 @@ mod tests {
         game.reveal_cell(COLS - 1, ROWS - 1);
         assert_eq!(game.status(), GameStatus::Won);
         assert_eq!(game.score(), game.target_score());
+    }
+
+    #[test]
+    fn chord_reveal_opens_safe_neighbors_when_flag_count_matches() {
+        let mut game = MinesweeperGame::new(Difficulty::Easy);
+        game.mine_count = 1;
+        game.target_score = ((COLS * ROWS - 1) as u32) * 10;
+        game.generated = true;
+        game.grid[0][0].mine = true;
+        game.compute_adjacencies();
+
+        // Reveal (1, 0) which has adjacent == 1
+        game.reveal_cell(1, 0);
+        assert_eq!(game.grid[0][1].adjacent, 1);
+        assert!(!game.grid[1][0].revealed);
+
+        // Flag the mine at (0, 0) and chord on (1, 0)
+        game.cursor_x = 0;
+        game.cursor_y = 0;
+        game.toggle_flag();
+        game.reveal_cell(1, 0);
+        assert!(game.grid[1][0].revealed);
+        assert!(game.grid[1][1].revealed);
+        assert_eq!(game.status(), GameStatus::Won);
+    }
+
+    #[test]
+    fn gameover_render_distinguishes_false_flags_and_clear_legend() {
+        let mut game = MinesweeperGame::new(Difficulty::Easy);
+        game.generated = true;
+        game.grid[0][0].mine = true;
+        game.grid[0][1].flagged = true; // false flag on non-mine
+        game.compute_adjacencies();
+        game.reveal_cell(0, 0);
+        assert_eq!(game.status(), GameStatus::GameOver);
+
+        let mut canvas = Canvas::new(crate::games::CANVAS_WIDTH, crate::games::CANVAS_HEIGHT);
+        game.render(&mut canvas);
+        let full: String = (0..canvas.height)
+            .map(|y| {
+                (0..canvas.width)
+                    .map(|x| canvas.get(x, y).unwrap().ch)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(full.contains("Space on 1-8:Chord"));
+        // Cell (0, 0) is hit mine 'X' and (1, 0) is false flag 'x'
+        assert_eq!(canvas.get(2 + 1 + 1, 2).unwrap().ch, 'X');
+        assert_eq!(canvas.get(2 + 1 + 3 + 1, 2).unwrap().ch, 'x');
     }
 }

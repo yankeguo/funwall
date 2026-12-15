@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use crate::cli::Difficulty;
 use crate::games::{Canvas, Color, Game, GameInput, GameKind, GameStatus};
 
@@ -76,7 +78,7 @@ pub struct SokobanGame {
     player: (usize, usize),
     moves: u32,
     pushes: u32,
-    history: Vec<UndoState>,
+    history: VecDeque<UndoState>,
     score: u32,
     target_score: u32,
     status: GameStatus,
@@ -101,7 +103,7 @@ impl SokobanGame {
             player: (1, 1),
             moves: 0,
             pushes: 0,
-            history: Vec::new(),
+            history: VecDeque::new(),
             score: 0,
             target_score,
             status: GameStatus::Playing,
@@ -153,10 +155,25 @@ impl SokobanGame {
     }
 
     fn boxes_on_goals(&self) -> usize {
+        self.boxes.iter().filter(|b| self.goals.contains(b)).count()
+    }
+
+    fn is_corner_deadlock_pos(&self, pos: (usize, usize)) -> bool {
+        if self.goals.contains(&pos) {
+            return false;
+        }
+        let (x, y) = (pos.0 as i32, pos.1 as i32);
+        let up = self.is_wall(x, y - 1);
+        let down = self.is_wall(x, y + 1);
+        let left = self.is_wall(x - 1, y);
+        let right = self.is_wall(x + 1, y);
+        (up || down) && (left || right)
+    }
+
+    fn has_corner_deadlock(&self) -> bool {
         self.boxes
             .iter()
-            .filter(|b| self.goals.contains(b))
-            .count()
+            .any(|&pos| self.is_corner_deadlock_pos(pos))
     }
 
     fn try_step(&mut self, dx: i32, dy: i32) {
@@ -202,9 +219,9 @@ impl SokobanGame {
 
     fn push_undo(&mut self) {
         if self.history.len() >= 512 {
-            self.history.remove(0);
+            self.history.pop_front();
         }
-        self.history.push(UndoState {
+        self.history.push_back(UndoState {
             player: self.player,
             boxes: self.boxes.clone(),
             moves: self.moves,
@@ -213,7 +230,7 @@ impl SokobanGame {
     }
 
     fn undo(&mut self) {
-        if let Some(prev) = self.history.pop() {
+        if let Some(prev) = self.history.pop_back() {
             self.player = prev.player;
             self.boxes = prev.boxes;
             self.moves = prev.moves;
@@ -275,8 +292,8 @@ impl Game for SokobanGame {
     fn render(&self, canvas: &mut Canvas) {
         canvas.clear();
 
-        // Left arena box: x=2, y=1, w=42, h=14
-        let ax = 2usize;
+        // Left arena box: x=1, y=1, w=42, h=14
+        let ax = 1usize;
         let ay = 1usize;
         let aw = 42usize;
         let ah = 14usize;
@@ -284,7 +301,11 @@ impl Game for SokobanGame {
         canvas.put_str(
             ax + 2,
             ay,
-            &format!("[ CHAMBER {}/{} ]", self.level_idx + 1, self.levels_required),
+            &format!(
+                "[ CHAMBER {}/{} ]",
+                self.level_idx + 1,
+                self.levels_required
+            ),
             Color::Cyan,
             true,
         );
@@ -320,41 +341,78 @@ impl Game for SokobanGame {
             }
         }
 
-        // Right telemetry box: x=46, y=1, w=28, h=14
-        let px = 46usize;
+        // Right telemetry box: x=45, y=1, w=30, h=14
+        let px = 45usize;
         let py = 1usize;
-        canvas.draw_box(px, py, 28, 14, Color::DarkGrey);
+        canvas.draw_box(px, py, 30, 14, Color::DarkGrey);
         canvas.put_str(px + 2, py, "[ CARGO TELEMETRY ]", Color::White, true);
 
         canvas.put_str(
             px + 2,
             py + 2,
-            &format!("CHAMBER : {:>2} / {:<2}", self.level_idx + 1, self.levels_required),
+            &format!(
+                "CHAMBER : {:>2} / {:<2}",
+                self.level_idx + 1,
+                self.levels_required
+            ),
             Color::White,
             false,
         );
         canvas.put_str(
             px + 2,
             py + 3,
-            &format!("ALIGNED : {:>2} / {:<2}", self.boxes_on_goals(), self.boxes.len()),
+            &format!(
+                "ALIGNED : {:>2} / {:<2}",
+                self.boxes_on_goals(),
+                self.boxes.len()
+            ),
+            Color::Green,
+            true,
+        );
+        canvas.put_str_clipped(
+            px + 2,
+            py + 4,
+            26,
+            &format!("MOVES   : {:>4} PUSH:{:<4}", self.moves, self.pushes),
+            Color::White,
+            false,
+        );
+        if self.has_corner_deadlock() {
+            canvas.put_str(
+                px + 2,
+                py + 5,
+                "STATUS  : BOX STUCK! (U/R)",
+                Color::Red,
+                true,
+            );
+        } else {
+            canvas.put_str(px + 2, py + 5, "STATUS  : ACTIVE", Color::Green, false);
+        }
+
+        canvas.put_str(
+            px + 2,
+            py + 7,
+            "------- LEGEND -------",
+            Color::DarkGrey,
+            false,
+        );
+        canvas.put_str(px + 2, py + 8, "@@  Operator (You)", Color::Cyan, true);
+        canvas.put_str(px + 2, py + 9, "$$  Unaligned crate", Color::Yellow, true);
+        canvas.put_str(px + 2, py + 10, "..  Target dock", Color::Magenta, true);
+        canvas.put_str(
+            px + 2,
+            py + 11,
+            "**  Crate locked on dock",
             Color::Green,
             true,
         );
         canvas.put_str(
             px + 2,
-            py + 4,
-            &format!("MOVES   : {:>4}  PUSH: {:<3}", self.moves, self.pushes),
-            Color::White,
+            py + 12,
+            "##  Wall | U:Undo R:Reset",
+            Color::DarkGrey,
             false,
         );
-
-        canvas.put_str(px + 2, py + 6, "------- LEGEND -------", Color::DarkGrey, false);
-        canvas.put_str(px + 2, py + 7, "@@  Operator (You)", Color::Cyan, true);
-        canvas.put_str(px + 2, py + 8, "$$  Unaligned crate", Color::Yellow, true);
-        canvas.put_str(px + 2, py + 9, "..  Target dock", Color::Magenta, true);
-        canvas.put_str(px + 2, py + 10, "**  Crate locked on dock", Color::Green, true);
-        canvas.put_str(px + 2, py + 11, "##  Bulkhead wall", Color::Blue, false);
-        canvas.put_str(px + 2, py + 12, "U   Undo | R Restart", Color::DarkGrey, false);
     }
 
     fn extra_status(&self) -> String {
@@ -373,22 +431,11 @@ mod tests {
     use super::*;
     use std::collections::{HashSet, VecDeque};
 
-    fn is_corner_deadlock(game: &SokobanGame, pos: (usize, usize)) -> bool {
-        if game.goals.contains(&pos) {
-            return false;
-        }
-        let (x, y) = (pos.0 as i32, pos.1 as i32);
-        let up = game.is_wall(x, y - 1);
-        let down = game.is_wall(x, y + 1);
-        let left = game.is_wall(x - 1, y);
-        let right = game.is_wall(x + 1, y);
-        (up || down) && (left || right)
-    }
+    type SearchState = ((usize, usize), Vec<(usize, usize)>);
 
     fn is_level_solvable(idx: usize) -> Option<usize> {
         let mut game = SokobanGame::new(Difficulty::Hard);
         game.load_level(idx);
-        type SearchState = ((usize, usize), Vec<(usize, usize)>);
         let start: SearchState = (game.player, game.boxes.clone());
         let mut visited: HashSet<SearchState> = HashSet::new();
         let mut queue = VecDeque::new();
@@ -417,7 +464,7 @@ mod tests {
                         continue;
                     }
                     let bdest = (bx as usize, by as usize);
-                    if next_boxes.contains(&bdest) || is_corner_deadlock(&game, bdest) {
+                    if next_boxes.contains(&bdest) || game.is_corner_deadlock_pos(bdest) {
                         continue;
                     }
                     next_boxes[bi] = bdest;
@@ -433,27 +480,39 @@ mod tests {
     }
 
     #[test]
-    fn all_sokoban_levels_are_solvable() {
+    fn all_sokoban_levels_are_valid_and_solvable() {
         for idx in 0..LEVELS.len() {
+            let mut game = SokobanGame::new(Difficulty::Hard);
+            game.load_level(idx);
+            assert_ne!(game.boxes.len(), 0);
+            assert_eq!(game.boxes.len(), game.goals.len());
+            assert!(!game.is_wall(game.player.0 as i32, game.player.1 as i32));
+            assert!(!game.boxes.contains(&game.player));
+
             let steps = is_level_solvable(idx);
             assert!(
                 steps.is_some_and(|s| s >= 4),
-                "Sokoban level {} must be solvable (got {:?})",
-                idx + 1,
-                steps
+                "Sokoban level {} must be solvable (got {steps:?})",
+                idx + 1
             );
         }
     }
 
     #[test]
-    fn undo_restores_previous_state() {
+    fn undo_restores_previous_state_and_detects_corner_deadlock() {
         let mut game = SokobanGame::new(Difficulty::Easy);
         let start_player = game.player;
         let start_boxes = game.boxes.clone();
+        assert!(!game.has_corner_deadlock());
+
         game.handle_input(GameInput::Left);
         assert_ne!(game.player, start_player);
         game.handle_input(GameInput::Undo);
         assert_eq!(game.player, start_player);
         assert_eq!(game.boxes, start_boxes);
+
+        // Place a box in top-left corner (1, 1) which is not a goal
+        game.boxes[0] = (1, 1);
+        assert!(game.has_corner_deadlock());
     }
 }

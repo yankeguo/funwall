@@ -18,13 +18,24 @@ impl BypassSpec {
             return Err("bypass key specification cannot be empty".to_string());
         }
 
-        // Check for modifier+key syntax: ctrl+q, ctrl-q, alt+x, alt-x
-        if let Some((mod_part, key_part)) = split_modifier(trimmed) {
-            let modifiers = match mod_part.to_ascii_lowercase().as_str() {
-                "ctrl" | "control" | "c" => KeyModifiers::CONTROL,
-                "alt" | "meta" | "m" => KeyModifiers::ALT,
-                other => return Err(format!("unsupported modifier '{other}' in bypass key '{raw}'")),
-            };
+        // Check for modifier+key syntax: ctrl+q, ctrl-q, alt+x, ctrl+alt+q, c-q, m-x
+        if let Some((mod_parts, key_part)) = split_modifiers(trimmed) {
+            if key_part.is_empty() {
+                return Err(format!("missing key after modifier in bypass key '{raw}'"));
+            }
+
+            let mut modifiers = KeyModifiers::NONE;
+            for mod_part in mod_parts {
+                match mod_part.to_ascii_lowercase().as_str() {
+                    "ctrl" | "control" | "c" => modifiers |= KeyModifiers::CONTROL,
+                    "alt" | "meta" | "m" => modifiers |= KeyModifiers::ALT,
+                    other => {
+                        return Err(format!(
+                            "unsupported modifier '{other}' in bypass key '{raw}' (supported: ctrl, alt)"
+                        ));
+                    }
+                }
+            }
 
             let code = parse_named_key(key_part)
                 .or_else(|| {
@@ -60,12 +71,24 @@ impl BypassSpec {
         Ok(Self::Sequence(chars))
     }
 
+    pub fn is_default_q(&self) -> bool {
+        *self
+            == Self::SingleKey {
+                code: KeyCode::Char('q'),
+                modifiers: KeyModifiers::NONE,
+            }
+    }
+
     pub fn describe_redacted(&self) -> String {
         match self {
             Self::SingleKey { modifiers, code } => {
-                if modifiers.contains(KeyModifiers::CONTROL) {
+                let has_ctrl = modifiers.contains(KeyModifiers::CONTROL);
+                let has_alt = modifiers.contains(KeyModifiers::ALT);
+                if has_ctrl && has_alt {
+                    "Ctrl+Alt chord".to_string()
+                } else if has_ctrl {
                     "Ctrl chord".to_string()
-                } else if modifiers.contains(KeyModifiers::ALT) {
+                } else if has_alt {
                     "Alt chord".to_string()
                 } else if matches!(code, KeyCode::Char(_)) {
                     "single key".to_string()
@@ -78,17 +101,34 @@ impl BypassSpec {
     }
 }
 
-fn split_modifier(s: &str) -> Option<(&str, &str)> {
-    // Support '+' or '-' separator when prefix is a recognized modifier word.
+fn is_named_modifier_word(s: &str) -> bool {
+    matches!(
+        s.to_ascii_lowercase().as_str(),
+        "ctrl" | "control" | "alt" | "meta" | "shift" | "super" | "cmd" | "win"
+    )
+}
+
+fn is_any_modifier_token(s: &str) -> bool {
+    is_named_modifier_word(s) || matches!(s.to_ascii_lowercase().as_str(), "c" | "m")
+}
+
+fn split_modifiers(s: &str) -> Option<(Vec<&str>, &str)> {
+    // Support '+' or '-' separator when prefix tokens represent modifiers.
     for sep in ['+', '-'] {
-        if let Some((left, right)) = s.split_once(sep)
-            && !left.is_empty()
-            && !right.is_empty()
-        {
-            let lower = left.to_ascii_lowercase();
-            if matches!(lower.as_str(), "ctrl" | "control" | "c" | "alt" | "meta" | "m") {
-                return Some((left, right));
-            }
+        if !s.contains(sep) {
+            continue;
+        }
+        let parts: Vec<&str> = s.split(sep).collect();
+        if parts.len() < 2 || parts[0].is_empty() {
+            continue;
+        }
+        let prefix = &parts[..parts.len() - 1];
+        let key = parts[parts.len() - 1];
+
+        // Full modifier word first (e.g. ctrl+q, shift+q, ctrl+alt+q) or all prefix
+        // tokens are recognized modifier tokens (e.g. c-q, m-x, c-m-q).
+        if is_named_modifier_word(prefix[0]) || prefix.iter().all(|p| is_any_modifier_token(p)) {
+            return Some((prefix.to_vec(), key));
         }
     }
     None
@@ -109,7 +149,7 @@ fn parse_named_key(s: &str) -> Option<KeyCode> {
         _ => {
             if let Some(num) = lower.strip_prefix('f')
                 && let Ok(n) = num.parse::<u8>()
-                && (1..=12).contains(&n)
+                && (1..=24).contains(&n)
             {
                 return Some(KeyCode::F(n));
             }
@@ -148,10 +188,10 @@ impl BypassDetector {
                 }
                 match (code, event.code) {
                     (KeyCode::Char(expected), KeyCode::Char(actual)) => {
-                        if !modifiers.is_empty() {
-                            actual.eq_ignore_ascii_case(expected)
-                        } else {
+                        if modifiers.is_empty() {
                             actual == *expected
+                        } else {
+                            actual.eq_ignore_ascii_case(expected)
                         }
                     }
                     (expected, actual) => actual == *expected,
@@ -168,8 +208,7 @@ impl BypassDetector {
                         self.history.pop_front();
                     }
                     self.history.push_back(ch);
-                    self.history.len() == target.len()
-                        && self.history.iter().eq(target.iter())
+                    self.history.len() == target.len() && self.history.iter().eq(target.iter())
                 } else {
                     self.history.clear();
                     false
@@ -230,5 +269,47 @@ mod tests {
     #[test]
     fn rejects_empty_spec() {
         assert!(BypassSpec::parse("   ").is_err());
+    }
+
+    #[test]
+    fn supports_chained_modifiers_and_rejects_unsupported_modifiers() {
+        let spec = BypassSpec::parse("ctrl+alt+q").unwrap();
+        assert_eq!(spec.describe_redacted(), "Ctrl+Alt chord");
+        let mut det = BypassDetector::new(spec);
+        assert!(!det.feed(press(KeyCode::Char('q'), KeyModifiers::CONTROL)));
+        assert!(det.feed(press(
+            KeyCode::Char('q'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT
+        )));
+
+        assert!(BypassSpec::parse("shift+q").is_err());
+        assert!(BypassSpec::parse("super+q").is_err());
+        assert!(BypassSpec::parse("ctrl+shift+q").is_err());
+        assert!(BypassSpec::parse("ctrl+").is_err());
+    }
+
+    #[test]
+    fn hyphenated_non_modifier_words_remain_sequences() {
+        let spec = BypassSpec::parse("c-a-t").unwrap();
+        assert_eq!(spec, BypassSpec::Sequence(vec!['c', '-', 'a', '-', 't']));
+
+        let emacs = BypassSpec::parse("c-q").unwrap();
+        assert_eq!(
+            emacs,
+            BypassSpec::SingleKey {
+                code: KeyCode::Char('q'),
+                modifiers: KeyModifiers::CONTROL,
+            }
+        );
+    }
+
+    #[test]
+    fn ignores_key_repeat_events_for_bypass() {
+        let spec = BypassSpec::parse("q").unwrap();
+        assert!(spec.is_default_q());
+        let mut det = BypassDetector::new(spec);
+        let mut repeat = press(KeyCode::Char('q'), KeyModifiers::NONE);
+        repeat.kind = KeyEventKind::Repeat;
+        assert!(!det.feed(repeat));
     }
 }

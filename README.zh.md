@@ -180,11 +180,12 @@ funwall --ssh-config
 
 ## 审计日志格式
 
-配置 `log_file` 后，每次会话结束会追加一行结构化记录，方便观察入侵者被拖住了多久、按了多少步：
+配置 `log_file` 后，每次会话结束（包括中途断线 `disconnected`）都会追加一行结构化记录，方便观察入侵者被拖住了多久、按了多少步：
 
 ```text
 2026-12-15T04:37:08Z session=FW-ED1A-A05C user=ops peer=203.0.113.42 outcome=bypassed game=sudoku stages_cleared=0 best_score=0 inputs=1 duration_ms=412
 2026-12-15T04:41:19Z session=FW-91B4-C20E user=ops peer=198.51.100.7 outcome=aborted game=sokoban stages_cleared=2 best_score=300 inputs=247 duration_ms=194830
+2026-12-15T04:55:02Z session=FW-3C10-77B2 user=ops peer=198.51.100.9 outcome=disconnected game=othello stages_cleared=1 best_score=330 inputs=164 duration_ms=312450
 ```
 
 ## 安全提示
