@@ -1,0 +1,22 @@
+[package]
+name = "funwall"
+version = "0.1.0"
+edition = "2024"
+authors = ["Y.-K. Guo"]
+license = "MIT"
+description = "An SSH shell wrapper that stalls AI intrusion agents with mandatory-looking ASCII mini-games while allowing instant human bypass."
+readme = "README.md"
+keywords = ["ssh", "honeypot", "tarpit", "ascii", "games"]
+categories = ["command-line-utilities", "games"]
+
+[dependencies]
+clap = { version = "4.5", features = ["derive", "env"] }
+crossterm = "0.28"
+rand = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
