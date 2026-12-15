@@ -1,4 +1,4 @@
-use rand::Rng;
+use rand::RngExt;
 
 use crate::cli::Difficulty;
 use crate::games::{Canvas, Color, Game, GameInput, GameKind, GameStatus};
@@ -54,9 +54,9 @@ impl MastermindGame {
     }
 
     fn start_round(&mut self) {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         self.secret = (0..self.code_len)
-            .map(|_| rng.gen_range(1..=self.max_digit))
+            .map(|_| rng.random_range(1..=self.max_digit))
             .collect();
         self.current.clear();
         self.history.clear();

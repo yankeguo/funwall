@@ -1,4 +1,4 @@
-use rand::seq::SliceRandom;
+use rand::seq::IndexedRandom;
 
 use crate::cli::Difficulty;
 use crate::games::{Canvas, Color, Game, GameInput, GameKind, GameStatus};
@@ -366,7 +366,7 @@ fn choose_cpu_move(
     moves: &[(usize, usize)],
     difficulty: Difficulty,
 ) -> (usize, usize) {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     if difficulty == Difficulty::Easy {
         return *moves.choose(&mut rng).unwrap_or(&moves[0]);
     }

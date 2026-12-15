@@ -5,7 +5,7 @@ pub mod othello;
 pub mod sokoban;
 pub mod sudoku;
 
-use rand::seq::SliceRandom;
+use rand::seq::IndexedRandom;
 
 use crate::cli::Difficulty;
 
@@ -260,7 +260,7 @@ pub trait Game {
 }
 
 pub fn pick_from_pool(pool: &[GameKind], exclude: Option<GameKind>) -> GameKind {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let effective = if pool.is_empty() { GameKind::ALL } else { pool };
     let candidates: Vec<GameKind> = effective
         .iter()

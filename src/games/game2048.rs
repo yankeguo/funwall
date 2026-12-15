@@ -1,4 +1,4 @@
-use rand::Rng;
+use rand::RngExt;
 
 use crate::cli::Difficulty;
 use crate::games::{Canvas, Color, Game, GameInput, GameKind, GameStatus};
@@ -54,9 +54,9 @@ impl Game2048 {
         if empties.is_empty() {
             return;
         }
-        let mut rng = rand::thread_rng();
-        let (r, c) = empties[rng.gen_range(0..empties.len())];
-        self.board[r][c] = if rng.gen_range(0..10) == 0 { 4 } else { 2 };
+        let mut rng = rand::rng();
+        let (r, c) = empties[rng.random_range(0..empties.len())];
+        self.board[r][c] = if rng.random_range(0..10) == 0 { 4 } else { 2 };
     }
 
     fn has_moves(&self) -> bool {

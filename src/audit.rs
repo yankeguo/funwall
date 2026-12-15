@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rand::Rng;
+use rand::RngExt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionOutcome {
@@ -42,9 +42,9 @@ pub struct AuditRecord<'a> {
 }
 
 pub fn generate_session_id() -> String {
-    let mut rng = rand::thread_rng();
-    let a: u16 = rng.r#gen();
-    let b: u16 = rng.r#gen();
+    let mut rng = rand::rng();
+    let a: u16 = rng.random();
+    let b: u16 = rng.random();
     format!("FW-{a:04X}-{b:04X}")
 }
 

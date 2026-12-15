@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use rand::Rng;
+use rand::RngExt;
 use rand::seq::SliceRandom;
 
 use crate::cli::Difficulty;
@@ -154,7 +154,7 @@ impl SudokuGame {
 }
 
 fn generate_unique_puzzle(target_blanks: usize) -> ([[u8; 9]; 9], [[bool; 9]; 9], usize) {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
 
     // 1. Random digit relabeling 1..=9
     let mut digits = [1u8, 2, 3, 4, 5, 6, 7, 8, 9];
@@ -183,7 +183,7 @@ fn generate_unique_puzzle(target_blanks: usize) -> ([[u8; 9]; 9], [[bool; 9]; 9]
         }
     }
 
-    let transpose = rng.gen_bool(0.5);
+    let transpose = rng.random_bool(0.5);
     let mut board = [[0u8; 9]; 9];
     for r in 0..9 {
         for c in 0..9 {

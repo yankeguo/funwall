@@ -67,7 +67,7 @@ impl MinesweeperGame {
                 candidates.push((c, r));
             }
         }
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         candidates.shuffle(&mut rng);
         debug_assert!(self.mine_count <= candidates.len());
         for &(c, r) in candidates.iter().take(self.mine_count) {
