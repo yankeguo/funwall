@@ -68,6 +68,8 @@ pub fn resolve_shell(explicit: Option<&Path>) -> io::Result<PathBuf> {
         "/bin/zsh",
         "/usr/bin/bash",
         "/usr/bin/zsh",
+        "/usr/local/bin/bash",
+        "/usr/local/bin/zsh",
         "/bin/sh",
     ];
 

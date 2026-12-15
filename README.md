@@ -1,5 +1,9 @@
 # funwall
 
+[![CI](https://github.com/yankeguo/funwall/actions/workflows/ci.yml/badge.svg)](https://github.com/yankeguo/funwall/actions/workflows/ci.yml)
+[![Release](https://github.com/yankeguo/funwall/actions/workflows/release.yml/badge.svg)](https://github.com/yankeguo/funwall/releases)
+[![crates.io](https://img.shields.io/crates/v/funwall.svg)](https://crates.io/crates/funwall)
+
 **English** | [简体中文](README.zh.md)
 
 An SSH shell wrapper written in Rust that stalls autonomous AI intrusion agents with mandatory-looking, **100% turn-based ASCII logic & strategy games** while letting legitimate human operators bypass instantly with a single key (default: `q`).
@@ -55,9 +59,21 @@ An SSH shell wrapper written in Rust that stalls autonomous AI intrusion agents 
 | `mastermind` | `CIPHER_BREAK` | Codebreaking | Multi-round Bulls & Cows (`EXACT` / `NEAR`) deduction using digits `1-6` / `1-8` |
 | `othello` | `BOARD_CONTROL` | Adversarial Strategy | 8x8 Othello with legal captures marked `*` against a positional/minimax Gateway AI |
 
-## Build & Local Demo
+## Installation & Local Demo
 
-Requires Rust (2024 edition).
+### Prebuilt Binaries (Linux / macOS / FreeBSD)
+
+Download the archive for your platform (`x86_64`/`aarch64`/`armv7` Linux musl/gnu, macOS Apple Silicon/Intel, FreeBSD x86_64) from [GitHub Releases](https://github.com/yankeguo/funwall/releases), verify against `SHA256SUMS.txt`, and install `funwall` to `/usr/local/bin/funwall`.
+
+### From crates.io
+
+```bash
+cargo install funwall
+```
+
+### Build from Source
+
+Requires Rust (2024 edition):
 
 ```bash
 cargo build --release

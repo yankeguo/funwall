@@ -1,5 +1,9 @@
 # funwall
 
+[![CI](https://github.com/yankeguo/funwall/actions/workflows/ci.yml/badge.svg)](https://github.com/yankeguo/funwall/actions/workflows/ci.yml)
+[![Release](https://github.com/yankeguo/funwall/actions/workflows/release.yml/badge.svg)](https://github.com/yankeguo/funwall/releases)
+[![crates.io](https://img.shields.io/crates/v/funwall.svg)](https://crates.io/crates/funwall)
+
 [English](README.md) | **简体中文**
 
 一个使用 Rust 编写的 SSH Shell Wrapper：在登录路径上随机弹出伪装成“强制安全验证”的 **100% 回合制 ASCII 益智与策略小游戏**，将试图入侵的自动化 AI Agent 拖进无休止的解题循环中消耗时间与 Token，而真正的管理员只需轻按一个键（默认 `q`）即可瞬间绕过并无缝进入真实 Shell。
@@ -55,9 +59,21 @@
 | `mastermind` | `CIPHER_BREAK` | 密码破译 | 多轮 Bulls & Cows（`EXACT` / `NEAR` 精确反馈），纯数字 `1-6`/`1-8` 输入 |
 | `othello` | `BOARD_CONTROL` | 棋类对抗 | 8x8 黑白棋（合法落子点标 `*`），对战具备角位估值与极小极大搜索的网关 AI |
 
-## 编译与本地试玩
+## 安装与本地试玩
 
-需要 Rust（2024 edition）。
+### 下载预编译二进制（Linux / macOS / FreeBSD）
+
+前往 [GitHub Releases](https://github.com/yankeguo/funwall/releases) 下载对应平台的压缩包（支持 Linux x86_64/ARM64/ARMv7 musl 静态版与 glibc 版、macOS Apple Silicon/Intel、FreeBSD x86_64），可使用 `SHA256SUMS.txt` 校验完整性，解压后安装至 `/usr/local/bin/funwall`。
+
+### 通过 crates.io 安装
+
+```bash
+cargo install funwall
+```
+
+### 源码编译
+
+需要 Rust（2024 edition）：
 
 ```bash
 cargo build --release

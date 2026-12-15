@@ -5,9 +5,11 @@ edition = "2024"
 authors = ["Y.-K. Guo"]
 license = "MIT"
 description = "An SSH shell wrapper that stalls AI intrusion agents with mandatory-looking ASCII mini-games while allowing instant human bypass."
+repository = "https://github.com/yankeguo/funwall"
 readme = "README.md"
 keywords = ["ssh", "honeypot", "tarpit", "ascii", "games"]
 categories = ["command-line-utilities", "games"]
+exclude = [".github/"]
 
 [dependencies]
 clap = { version = "4.5", features = ["derive", "env"] }
