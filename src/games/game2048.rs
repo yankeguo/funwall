@@ -231,10 +231,6 @@ impl Game for Game2048 {
         self.status
     }
 
-    fn tick_interval_ms(&self) -> u64 {
-        250
-    }
-
     fn handle_input(&mut self, input: GameInput) {
         if self.status != GameStatus::Playing {
             return;
@@ -244,11 +240,9 @@ impl Game for Game2048 {
                 self.apply_move(input);
             }
             GameInput::Restart => self.reset(),
-            GameInput::Action | GameInput::Secondary => {}
+            _ => {}
         }
     }
-
-    fn tick(&mut self) {}
 
     fn reset(&mut self) {
         self.board = [[0; 4]; 4];

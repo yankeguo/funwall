@@ -28,7 +28,7 @@ pub struct Cli {
     #[arg(short = 'k', long, env = "FUNWALL_BYPASS_KEY", value_name = "SPEC")]
     pub bypass_key: Option<String>,
 
-    /// Mini-game or comma-separated game pool (e.g. 'random', '2048', '2048,minesweeper,tetris'). [default: random]
+    /// Mini-game or comma-separated game pool (e.g. 'random', 'sudoku', '2048,sokoban,mastermind'). [default: random]
     #[arg(short = 'g', long, env = "FUNWALL_GAME", value_name = "GAMES")]
     pub game: Option<String>,
 

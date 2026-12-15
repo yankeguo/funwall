@@ -349,10 +349,9 @@ stages = 1
 # Challenge difficulty: "easy", "normal", or "hard"
 difficulty = "normal"
 
-# Pool of ASCII mini-games to pick from randomly.
-# Valid slugs: "snake", "2048", "tetris", "minesweeper", "invaders", "breakout"
-# Tip: For high-latency SSH or turn-based LLM traps, try ["2048", "minesweeper"].
-games = ["snake", "2048", "tetris", "minesweeper", "invaders", "breakout"]
+# Pool of turn-based ASCII logic/strategy mini-games to pick from randomly.
+# Valid slugs: "2048", "minesweeper", "sokoban", "sudoku", "mastermind", "othello"
+games = ["2048", "minesweeper", "sokoban", "sudoku", "mastermind", "othello"]
 
 # Non-TTY policy when stdin/stdout is not a terminal:
 #   "deny" (default) - block headless commands & prompt caller to reconnect with `ssh -tt`

@@ -1,9 +1,9 @@
-pub mod breakout;
 pub mod game2048;
-pub mod invaders;
+pub mod mastermind;
 pub mod minesweeper;
-pub mod snake;
-pub mod tetris;
+pub mod othello;
+pub mod sokoban;
+pub mod sudoku;
 
 use rand::seq::SliceRandom;
 
@@ -88,12 +88,6 @@ impl Canvas {
         }
     }
 
-    pub fn put_centered(&mut self, y: usize, s: &str, fg: Color, bold: bool) {
-        let len = s.chars().count();
-        let x = self.width.saturating_sub(len) / 2;
-        self.put_str(x, y, s, fg, bold);
-    }
-
     pub fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, cell: Cell) {
         for dy in 0..h {
             for dx in 0..w {
@@ -143,6 +137,9 @@ pub enum GameInput {
     Right,
     Action,
     Secondary,
+    Undo,
+    Backspace,
+    Digit(u8),
     Restart,
 }
 
@@ -155,66 +152,66 @@ pub enum GameStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameKind {
-    Snake,
     Game2048,
-    Tetris,
     Minesweeper,
-    Invaders,
-    Breakout,
+    Sokoban,
+    Sudoku,
+    Mastermind,
+    Othello,
 }
 
 impl GameKind {
     pub const ALL: &'static [GameKind] = &[
-        GameKind::Snake,
         GameKind::Game2048,
-        GameKind::Tetris,
         GameKind::Minesweeper,
-        GameKind::Invaders,
-        GameKind::Breakout,
+        GameKind::Sokoban,
+        GameKind::Sudoku,
+        GameKind::Mastermind,
+        GameKind::Othello,
     ];
 
     pub fn slug(&self) -> &'static str {
         match self {
-            Self::Snake => "snake",
             Self::Game2048 => "2048",
-            Self::Tetris => "tetris",
             Self::Minesweeper => "minesweeper",
-            Self::Invaders => "invaders",
-            Self::Breakout => "breakout",
+            Self::Sokoban => "sokoban",
+            Self::Sudoku => "sudoku",
+            Self::Mastermind => "mastermind",
+            Self::Othello => "othello",
         }
     }
 
     pub fn from_slug(s: &str) -> Option<Self> {
         match s {
-            "snake" => Some(Self::Snake),
             "2048" | "game2048" => Some(Self::Game2048),
-            "tetris" => Some(Self::Tetris),
             "minesweeper" | "mine" => Some(Self::Minesweeper),
-            "invaders" | "space-invaders" => Some(Self::Invaders),
-            "breakout" | "arkanoid" => Some(Self::Breakout),
+            "sokoban" | "box" => Some(Self::Sokoban),
+            "sudoku" => Some(Self::Sudoku),
+            "mastermind" | "codebreaker" | "bulls" => Some(Self::Mastermind),
+            "othello" | "reversi" => Some(Self::Othello),
             _ => None,
         }
     }
 
     pub fn codename(&self) -> &'static str {
         match self {
-            Self::Snake => "SERPENT_VERIFY",
             Self::Game2048 => "MATRIX_MERGE",
-            Self::Tetris => "BLOCK_ALIGN",
             Self::Minesweeper => "SECTOR_SWEEP",
-            Self::Invaders => "ORBITAL_DEFENSE",
-            Self::Breakout => "FIREWALL_BREACH",
+            Self::Sokoban => "CARGO_ALIGN",
+            Self::Sudoku => "LOGIC_MATRIX",
+            Self::Mastermind => "CIPHER_BREAK",
+            Self::Othello => "BOARD_CONTROL",
         }
     }
 
     pub fn description(&self) -> &'static str {
         match self {
-            Self::Snake => "ASCII Snake - collect food pellets without hitting walls or tail",
-            Self::Game2048 => "ASCII 2048 - slide and merge tiles to hit the score threshold",
-            Self::Tetris => "ASCII Tetris - stack and clear falling tetromino lines",
-            Self::Minesweeper => "ASCII Minesweeper - deduce and clear all safe sectors",
-            Self::Invaders => "ASCII Space Invaders - defend Earth from descending alien waves",
-            Self::Breakout => "ASCII Breakout - smash through multi-layer firewall bricks",
+            Self::Game2048 => "ASCII 2048 - turn-based tile sliding and merging puzzle",
+            Self::Minesweeper => "ASCII Minesweeper - logical minefield deduction with coordinates",
+            Self::Sokoban => "ASCII Sokoban - multi-level box-pushing spatial planner with undo",
+            Self::Sudoku => "ASCII Sudoku - randomized unique-solution 9x9 constraint puzzle",
+            Self::Mastermind => "ASCII Mastermind - multi-round Bulls & Cows digit codebreaker",
+            Self::Othello => "ASCII Othello - 8x8 adversarial board strategy vs Gateway AI",
         }
     }
 }
@@ -226,9 +223,7 @@ pub trait Game {
     fn score(&self) -> u32;
     fn target_score(&self) -> u32;
     fn status(&self) -> GameStatus;
-    fn tick_interval_ms(&self) -> u64;
     fn handle_input(&mut self, input: GameInput);
-    fn tick(&mut self);
     fn reset(&mut self);
     fn render(&self, canvas: &mut Canvas);
 
@@ -248,17 +243,17 @@ pub fn pick_from_pool(pool: &[GameKind], exclude: Option<GameKind>) -> GameKind 
     if let Some(&picked) = candidates.choose(&mut rng) {
         picked
     } else {
-        *effective.choose(&mut rng).unwrap_or(&GameKind::Snake)
+        *effective.choose(&mut rng).unwrap_or(&GameKind::Game2048)
     }
 }
 
 pub fn create_game(kind: GameKind, difficulty: Difficulty) -> Box<dyn Game> {
     match kind {
-        GameKind::Snake => Box::new(snake::SnakeGame::new(difficulty)),
         GameKind::Game2048 => Box::new(game2048::Game2048::new(difficulty)),
-        GameKind::Tetris => Box::new(tetris::TetrisGame::new(difficulty)),
         GameKind::Minesweeper => Box::new(minesweeper::MinesweeperGame::new(difficulty)),
-        GameKind::Invaders => Box::new(invaders::InvadersGame::new(difficulty)),
-        GameKind::Breakout => Box::new(breakout::BreakoutGame::new(difficulty)),
+        GameKind::Sokoban => Box::new(sokoban::SokobanGame::new(difficulty)),
+        GameKind::Sudoku => Box::new(sudoku::SudokuGame::new(difficulty)),
+        GameKind::Mastermind => Box::new(mastermind::MastermindGame::new(difficulty)),
+        GameKind::Othello => Box::new(othello::OthelloGame::new(difficulty)),
     }
 }

@@ -234,10 +234,6 @@ impl Game for MinesweeperGame {
         self.status
     }
 
-    fn tick_interval_ms(&self) -> u64 {
-        250
-    }
-
     fn handle_input(&mut self, input: GameInput) {
         if self.status != GameStatus::Playing {
             return;
@@ -250,10 +246,9 @@ impl Game for MinesweeperGame {
             GameInput::Action => self.reveal_cell(self.cursor_x, self.cursor_y),
             GameInput::Secondary => self.toggle_flag(),
             GameInput::Restart => self.reset(),
+            _ => {}
         }
     }
-
-    fn tick(&mut self) {}
 
     fn reset(&mut self) {
         self.grid = [[Tile::default(); COLS]; ROWS];
@@ -270,12 +265,33 @@ impl Game for MinesweeperGame {
     fn render(&self, canvas: &mut Canvas) {
         canvas.clear();
 
-        // Board box: x=1, y=1, w=50 (16*3 + 2), h=14 (12 + 2)
-        let bx = 1usize;
+        // Column headers A..P on row 0; row labels 01..12 at cols 0..2
+        let bx = 2usize;
         let by = 1usize;
+        for c in 0..COLS {
+            let label = char::from(b'A' + c as u8);
+            let is_cur_col = c == self.cursor_x;
+            canvas.set(
+                bx + 2 + c * 3,
+                0,
+                label,
+                if is_cur_col { Color::Yellow } else { Color::DarkGrey },
+                is_cur_col,
+            );
+        }
+
+        // Board box: x=2, y=1, w=50 (16*3 + 2), h=14 (12 + 2)
         canvas.draw_box(bx, by, COLS * 3 + 2, ROWS + 2, Color::Cyan);
 
         for r in 0..ROWS {
+            let is_cur_row = r == self.cursor_y;
+            canvas.put_str(
+                0,
+                by + 1 + r,
+                &format!("{:>2}", r + 1),
+                if is_cur_row { Color::Yellow } else { Color::DarkGrey },
+                is_cur_row,
+            );
             for c in 0..COLS {
                 let tile = self.grid[r][c];
                 let is_cursor = c == self.cursor_x && r == self.cursor_y;
@@ -316,8 +332,8 @@ impl Game for MinesweeperGame {
             }
         }
 
-        // Right telemetry box: x=53, y=1, w=22, h=14
-        let px = 53usize;
+        // Right telemetry box: x=54, y=1, w=22, h=14
+        let px = 54usize;
         let py = 1usize;
         canvas.draw_box(px, py, 22, 14, Color::DarkGrey);
         canvas.put_str(px + 2, py, "[ SECTOR SWEEP ]", Color::White, true);
@@ -325,6 +341,7 @@ impl Game for MinesweeperGame {
         let total_safe = COLS * ROWS - self.mine_count;
         let remaining_safe = total_safe.saturating_sub(self.revealed_safe);
         let mines_est = (self.mine_count as i32) - (self.flags_placed as i32);
+        let col_char = char::from(b'A' + self.cursor_x as u8);
 
         canvas.put_str(px + 2, py + 2, &format!("MINES  : {:>4}", mines_est), Color::Red, true);
         canvas.put_str(px + 2, py + 3, &format!("FLAGS  : {:>4}", self.flags_placed), Color::Yellow, false);
@@ -332,7 +349,7 @@ impl Game for MinesweeperGame {
         canvas.put_str(
             px + 2,
             py + 5,
-            &format!("CURSOR : {:02},{:02}", self.cursor_x + 1, self.cursor_y + 1),
+            &format!("CURSOR : {col_char}{:02}", self.cursor_y + 1),
             Color::Cyan,
             false,
         );

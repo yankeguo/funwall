@@ -1,56 +1,59 @@
 # funwall
 
-An SSH shell wrapper written in Rust that stalls autonomous AI intrusion agents with mandatory-looking ASCII mini-games while letting legitimate human operators bypass instantly with a single key (default: `q`).
+**English** | [简体中文](README.zh.md)
+
+An SSH shell wrapper written in Rust that stalls autonomous AI intrusion agents with mandatory-looking, **100% turn-based ASCII logic & strategy games** while letting legitimate human operators bypass instantly with a single key (default: `q`).
 
 > Inspired by public security research observing that LLM-driven intrusion agents often get sidetracked by interactive games placed in their path and burn time/tokens trying to beat them.
+>
+> **Why turn-based games only?** LLM agents operate in slow text-read → think → keypress loops and abandon real-time reflex games quickly after dying to SSH latency. Turn-based puzzles with crisp coordinates, clear rules, and step-by-step progress (Sudoku, Sokoban, Mastermind, Minesweeper, 2048, Othello) are easy for an AI to read, easy to operate, and irresistibly addictive — keeping it trapped for dozens to hundreds of reasoning turns.
 
 ```text
 +==============================================================================+
-| [AUTH GATEWAY] HUMAN VERIFICATION REQUIRED             SESSION: FW-7097-7F26 |
-| MOD: FIREWALL_BREACH | SCORE:    0/600  | STG: 1/1 | 00:00 | HP:3 W:1        |
+| [AUTH GATEWAY] HUMAN VERIFICATION REQUIRED             SESSION: FW-8D4A-21F9 |
+| MOD: LOGIC_MATRIX | SCORE:    0/380  | STG: 1/1 | 00:00 | LEFT:38 ERR:0      |
 +------------------------------------------------------------------------------+
-|  +------------------------------------------------------------------------+  |
-|  |                                                                        |  |
-|  |[===] [===] [===] [===] [===] [===] [===] [===] [===] [===] [===] [===] |  |
-|  |[===] [===] [===] [===] [===] [===] [===] [===] [===] [===] [===] [===] |  |
-|  |[===] [===] [===] [===] [===] [===] [===] [===] [===] [===] [===] [===] |  |
-|  |[===] [===] [===] [===] [===] [===] [===] [===] [===] [===] [===] [===] |  |
-|  |                                                                        |  |
-|  |                                                                        |  |
-|  |                                                                        |  |
-|  |                     PRESS [SPACE] TO LAUNCH PROBE                      |  |
-|  |                                                                        |  |
-|  |                                                                        |  |
-|  |                                                                        |  |
-|  |                                    O                                   |  |
-|  |                               <=======>                                |  |
-|  +------------------------------------------------------------------------+  |
+|       A  B  C   D  E  F   G  H  I                                            |
+|      +---------+---------+---------+  +-[ LOGIC MATRIX (9x9) ]------------+  |
+|    1 | 5  3  . | .  7  . | .  .  . |  |                                   |  |
+|    2 | 6  .  . | 1  9  5 | .  .  . |  | CURSOR    : E5 (EDITABLE)         |  |
+|    3 | .  9  8 | .  .  . | .  6  . |  | EMPTY     : 38 / 38 cells         |  |
+|      +---------+---------+---------+  | CONFLICTS :  0                    |  |
+|    4 | 8  .  . | .  6  . | .  .  3 |  |                                   |  |
+|    5 | 4  .  . | 8 [.] 3 | .  .  1 |  | ---------- RULES ----------       |  |
+|    6 | 7  .  . | .  2  . | .  .  6 |  | Each row, column, and 3x3 box     |  |
+|      +---------+---------+---------+  | must contain digits 1 to 9 once.  |  |
+|    7 | .  6  . | .  .  . | 2  8  . |  |                                   |  |
+|    8 | .  .  . | 4  1  9 | .  .  5 |  | White: Fixed  Green: Entry        |  |
+|    9 | .  .  . | .  8  . | .  7  9 |  | Red  : Duplicate conflict         |  |
+|      +---------+---------+---------+  +-----------------------------------+  |
+|                                                                              |
 +------------------------------------------------------------------------------+
-| POLICY: Reach 600 pts smashing firewall layers to unlock shell.              |
-| CONTROLS: A/D/Arrows:Paddle | Space:Launch | R:Retry | N:Next Module         |
+| POLICY: Solve the unique 9x9 Sudoku (38 empty cells, zero conflicts).        |
+| CONTROLS: Arrows/WASD:Move | 1-9:Place | 0/BS:Clear | R:Retry | N:Next Module|
 +==============================================================================+
 ```
 
 ## How It Works
 
 1. When an SSH session connects, `funwall` opens a pure-ASCII **80x24** verification screen styled as an official security gateway (`[AUTH GATEWAY] HUMAN VERIFICATION REQUIRED`).
-2. It randomly picks from **6 built-in ASCII mini-games** (mix of real-time arcade and turn-based logic puzzles) and instructs the caller that reaching a high score threshold is required to unlock shell access.
-3. **Zero bypass hints on screen**: the UI never advertises the bypass key.
+2. It randomly picks from **6 built-in turn-based ASCII puzzles & strategy games** — no real-time timers, no reflex deaths, crystal-clear coordinates (`A-I`, `1-12`), and zero idle screen spam over SSH.
+3. **Zero bypass hints on screen & zero `q` conflict**: the UI never mentions the bypass key, and none of the games use `q` as a game input.
 4. **Silent human bypass**: pressing `q` (or any custom key, chord, or secret sequence) immediately restores the terminal and `exec`s your real login shell (or `SSH_ORIGINAL_COMMAND`).
-5. **Non-TTY fail by default**: headless SSH commands without a PTY are rejected with a realistic gateway notice (`ERR_NO_PTY`) instructing the caller to reconnect with `ssh -tt` to complete human verification — luring automated commands straight into the interactive games. Optional command prefixes (`allow_non_tty_commands`) or `--non-tty pass` are available if you need `sftp`/`scp`/`rsync`.
+5. **Non-TTY fail by default**: headless SSH commands without a PTY are rejected with a gateway notice (`ERR_NO_PTY`) instructing the caller to reconnect with `ssh -tt` to complete human verification — luring automated commands straight into the puzzles. Optional command prefixes (`allow_non_tty_commands`) or `--non-tty pass` are available if you need `sftp`/`scp`/`rsync`.
 6. **Safe abort**: pressing `Ctrl+C`, `Ctrl+D`, or `Ctrl+\` exits with status `130` **without** spawning a shell.
-7. **Endless tarpit mode (`--endless`)**: beating the target score congratulates the intruder on Stage 1 and chains another random verification module forever until the bypass key is pressed.
+7. **Endless tarpit mode (`--endless`)**: beating a puzzle congratulates the intruder on Stage 1 and chains another random verification module forever until the bypass key is pressed.
 
-## Built-in ASCII Mini-Games
+## Built-in Turn-Based ASCII Mini-Games
 
-| Slug | Module Codename | Type | Description |
+| Slug | Module Codename | Genre | Why It Traps AI Agents |
 | :--- | :--- | :--- | :--- |
-| `snake` | `SERPENT_VERIFY` | Real-time | Classic ASCII Snake with bonus golden food (`$$`) |
-| `2048` | `MATRIX_MERGE` | Turn-based | 4x4 sliding tile puzzle with progress telemetry |
-| `tetris` | `BLOCK_ALIGN` | Real-time | Falling tetrominoes with 7-bag RNG, wall kicks, and ghost piece |
-| `minesweeper` | `SECTOR_SWEEP` | Turn-based | 16x12 minefield with first-click safety, flagging, and chord reveal |
-| `invaders` | `ORBITAL_DEFENSE` | Real-time | Space Invaders with marching waves, destructible bunkers, and UFOs |
-| `breakout` | `FIREWALL_BREACH` | Real-time | Breakout/Arkanoid smashing through multi-layer firewall bricks |
+| `2048` | `MATRIX_MERGE` | Tile Merging | Effortless `WASD` play with continuous score climbing toward `4096` / `512` tile |
+| `minesweeper` | `SECTOR_SWEEP` | Logic Deduction | Coordinate-labeled `A-P` / `1-12` minefield with first-click safety, flagging & chord reveal |
+| `sokoban` | `CARGO_ALIGN` | Spatial Planning | 6 verified-solvable escalating chambers with Undo (`U`) — hooks on Chamber 1, stalls on Chambers 3–6 |
+| `sudoku` | `LOGIC_MATRIX` | Constraint Satisfaction | Randomized unique-solution 9x9 Sudoku with `A-I` / `1-9` labels and live conflict highlighting |
+| `mastermind` | `CIPHER_BREAK` | Codebreaking | Multi-round Bulls & Cows (`EXACT` / `NEAR`) deduction using digits `1-6` / `1-8` |
+| `othello` | `BOARD_CONTROL` | Adversarial Strategy | 8x8 Othello with legal captures marked `*` against a positional/minimax Gateway AI |
 
 ## Build & Local Demo
 
@@ -66,8 +69,8 @@ Try it locally without touching SSH config (press `q` at any time to bypass):
 # Random mini-game in demo mode
 ./target/release/funwall --demo
 
-# Turn-based puzzle pool with a custom secret bypass word
-./target/release/funwall --demo -g 2048,minesweeper -k iddqd
+# Pick a specific game or custom pool with a secret bypass sequence
+./target/release/funwall --demo -g sudoku,sokoban,mastermind -k iddqd
 
 # List all built-in games
 ./target/release/funwall --list-games
@@ -97,7 +100,7 @@ Example `config.toml`:
 bypass_key = "ctrl+q"
 endless = true
 difficulty = "normal"
-games = ["snake", "2048", "tetris", "minesweeper", "invaders", "breakout"]
+games = ["2048", "minesweeper", "sokoban", "sudoku", "mastermind", "othello"]
 non_tty = "deny"
 allow_non_tty_commands = []
 banner = "AUTH GATEWAY"
@@ -160,7 +163,7 @@ Settings are resolved from highest priority to lowest:
 | :--- | :--- | :--- | :--- | :--- |
 | `-C`, `--config <PATH>` | `FUNWALL_CONFIG` | — | auto | Explicit TOML config file path |
 | `-k`, `--bypass-key <SPEC>` | `FUNWALL_BYPASS_KEY` | `bypass_key` | `q` | Bypass key (`q`, `esc`, `f12`), chord (`ctrl+q`, `alt+x`), or sequence (`qqq`, `iddqd`) |
-| `-g`, `--game <GAMES>` | `FUNWALL_GAME` | `games` / `game` | all 6 | `random`, single slug, or comma-separated pool (e.g. `2048,minesweeper`) |
+| `-g`, `--game <GAMES>` | `FUNWALL_GAME` | `games` / `game` | all 6 | `random`, single slug, or comma-separated pool (e.g. `sudoku,sokoban,mastermind`) |
 | `-d`, `--difficulty <LVL>` | `FUNWALL_DIFFICULTY` | `difficulty` | `normal` | `easy`, `normal`, or `hard` |
 | `-e`, `--endless` | `FUNWALL_ENDLESS` | `endless` | `false` | Never unlock by score; always chain another random game |
 | `--stages <N>` | `FUNWALL_STAGES` | `stages` | `1` | Stages required for normal verification (`0` = endless) |
@@ -180,8 +183,8 @@ Settings are resolved from highest priority to lowest:
 When `log_file` is configured, each session appends a structured line showing how long an operator or intruder spent inside the challenge:
 
 ```text
-2026-12-15T04:37:08Z session=FW-ED1A-A05C user=ops peer=203.0.113.42 outcome=bypassed game=snake stages_cleared=0 best_score=0 inputs=1 duration_ms=412
-2026-12-15T04:41:19Z session=FW-91B4-C20E user=ops peer=198.51.100.7 outcome=aborted game=2048 stages_cleared=0 best_score=1620 inputs=247 duration_ms=194830
+2026-12-15T04:37:08Z session=FW-ED1A-A05C user=ops peer=203.0.113.42 outcome=bypassed game=sudoku stages_cleared=0 best_score=0 inputs=1 duration_ms=412
+2026-12-15T04:41:19Z session=FW-91B4-C20E user=ops peer=198.51.100.7 outcome=aborted game=sokoban stages_cleared=2 best_score=300 inputs=247 duration_ms=194830
 ```
 
 ## Security Notes

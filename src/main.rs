@@ -249,57 +249,58 @@ fn run_challenge(
 
     let mut stage_clear_pending = false;
     let mut verified_pending = false;
-    let mut last_tick = Instant::now();
+    let mut dirty = true;
+    let mut last_drawn_sec = u64::MAX;
 
     let result = loop {
-        let overlay = if verified_pending {
-            Overlay::Verified {
+        let now_sec = started_at.elapsed().as_secs();
+        if dirty || now_sec != last_drawn_sec {
+            let overlay = if verified_pending {
+                Overlay::Verified {
+                    score: game.score(),
+                }
+            } else if stage_clear_pending {
+                Overlay::StageCleared {
+                    stage,
+                    score: game.score(),
+                }
+            } else if game.status() == GameStatus::GameOver {
+                Overlay::GameOver {
+                    score: game.score(),
+                    target: game.target_score(),
+                }
+            } else {
+                Overlay::None
+            };
+
+            game.render(&mut canvas);
+            let objective = game.objective();
+            let extra = game.extra_status();
+            let meta = FrameMeta {
+                banner: &cfg.banner,
+                session_id,
+                codename: game.kind().codename(),
                 score: game.score(),
-            }
-        } else if stage_clear_pending {
-            Overlay::StageCleared {
+                target_score: game.target_score(),
                 stage,
-                score: game.score(),
-            }
-        } else if game.status() == GameStatus::GameOver {
-            Overlay::GameOver {
-                score: game.score(),
-                target: game.target_score(),
-            }
-        } else {
-            Overlay::None
-        };
+                total_stages,
+                elapsed_secs: now_sec,
+                extra_status: &extra,
+                objective: &objective,
+                controls: game.controls_hint(),
+                can_switch,
+                overlay,
+            };
+            renderer.draw(&canvas, &meta)?;
+            dirty = false;
+            last_drawn_sec = now_sec;
+        }
 
-        game.render(&mut canvas);
-        let objective = game.objective();
-        let extra = game.extra_status();
-        let meta = FrameMeta {
-            banner: &cfg.banner,
-            session_id,
-            codename: game.kind().codename(),
-            score: game.score(),
-            target_score: game.target_score(),
-            stage,
-            total_stages,
-            elapsed_secs: started_at.elapsed().as_secs(),
-            extra_status: &extra,
-            objective: &objective,
-            controls: game.controls_hint(),
-            can_switch,
-            overlay,
-        };
-        renderer.draw(&canvas, &meta)?;
-
-        let tick_dur = Duration::from_millis(game.tick_interval_ms());
-        let elapsed_since_tick = last_tick.elapsed();
-        let wait = tick_dur
-            .saturating_sub(elapsed_since_tick)
-            .min(Duration::from_millis(50));
-
-        if event::poll(wait)? {
+        if event::poll(Duration::from_millis(250))? {
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     inputs += 1;
+                    dirty = true;
 
                     // 1. Check silent human bypass trigger first
                     if bypass.feed(key) {
@@ -322,46 +323,38 @@ fn run_challenge(
                             current_kind = games::pick_from_pool(&cfg.games, Some(current_kind));
                             game = games::create_game(current_kind, cfg.difficulty);
                             stage_clear_pending = false;
-                            last_tick = Instant::now();
                         }
                     } else if game.status() == GameStatus::GameOver {
                         match key.code {
                             KeyCode::Char('r' | 'R') | KeyCode::Enter | KeyCode::Char(' ') => {
                                 game.reset();
-                                last_tick = Instant::now();
                             }
                             KeyCode::Char('n' | 'N') if can_switch => {
                                 current_kind =
                                     games::pick_from_pool(&cfg.games, Some(current_kind));
                                 game = games::create_game(current_kind, cfg.difficulty);
-                                last_tick = Instant::now();
                             }
                             _ => {}
                         }
                     } else if can_switch && matches!(key.code, KeyCode::Char('n' | 'N')) {
                         current_kind = games::pick_from_pool(&cfg.games, Some(current_kind));
                         game = games::create_game(current_kind, cfg.difficulty);
-                        last_tick = Instant::now();
                     } else if let Some(input) = map_game_input(key) {
                         game.handle_input(input);
                     }
                 }
-                Event::Resize(_, _) => {}
+                Event::Resize(_, _) => {
+                    dirty = true;
+                }
                 _ => {}
             }
-        }
-
-        if last_tick.elapsed() >= tick_dur {
-            if !stage_clear_pending && !verified_pending && game.status() == GameStatus::Playing {
-                game.tick();
-            }
-            last_tick = Instant::now();
         }
 
         best_score = best_score.max(game.score());
 
         if game.status() == GameStatus::Won && !stage_clear_pending && !verified_pending {
             stages_cleared += 1;
+            dirty = true;
             if endless || stage < cfg.stages {
                 stage_clear_pending = true;
             } else {
@@ -399,7 +392,10 @@ fn map_game_input(key: KeyEvent) -> Option<GameInput> {
         KeyCode::Left | KeyCode::Char('a' | 'A' | 'h' | 'H') => Some(GameInput::Left),
         KeyCode::Right | KeyCode::Char('d' | 'D' | 'l' | 'L') => Some(GameInput::Right),
         KeyCode::Char(' ') | KeyCode::Enter => Some(GameInput::Action),
-        KeyCode::Char('f' | 'F' | 'z' | 'Z') => Some(GameInput::Secondary),
+        KeyCode::Char('f' | 'F') => Some(GameInput::Secondary),
+        KeyCode::Char('u' | 'U' | 'z' | 'Z') => Some(GameInput::Undo),
+        KeyCode::Backspace | KeyCode::Delete => Some(GameInput::Backspace),
+        KeyCode::Char(c @ '0'..='9') => Some(GameInput::Digit(c as u8 - b'0')),
         KeyCode::Char('r' | 'R') => Some(GameInput::Restart),
         _ => None,
     }

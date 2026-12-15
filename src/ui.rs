@@ -367,10 +367,7 @@ mod tests {
 
         for &kind in GameKind::ALL {
             for diff in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard] {
-                let mut game = create_game(kind, diff);
-                for _ in 0..20 {
-                    game.tick();
-                }
+                let game = create_game(kind, diff);
                 game.render(&mut canvas);
 
                 let objective = game.objective();
